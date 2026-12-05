@@ -10,11 +10,61 @@
     <header id="header" class="header">
         <div class="logo"><h2><span>Calcu</span>lator</h2></div>
         <nav class="navbar">
-            <ul><li><a href="#">Home</a></li></ul>
-            <ul><li><a href="#">Calculator</a></li></ul>
+            <ul><li><a href="#home">Home</a></li></ul>
+            <ul><li><a href="#calculator">Calculator</a></li></ul>
             <ul><li><a href="#">Operations</a></li></ul>
             <ul><li><a href="#">Convertion</a></li></ul>
         </nav>
     </header>
+    <main id="app" class="app">
+        <section id="home" class="home">
+            <div class="home-header">
+                <div class="home-hero">
+                <span class="hero-badge">
+                    <span class="badge-dot"></span>
+                    FastAPI • PostgreSQL • Full-Stack Web App
+                    <span class="badge-dot"></span>
+                </span>
+                <h2 class="title">Full-Stack <span>Calculator</span> Application</h2>
+                <p class="sub-title">Welcome to the Full-Stack Calculator Application—powered by a FastAPI backend and PostgreSQL database. Every calculation and result is processed through a local server and securely stored for reliable history tracking.</p>
+                </div>
+
+                <div class="home-actions">
+                    <a href="#calculator" class="btn btn-primary">Open Calculator</a>
+                    <a href="#operations" class="btn btn-secondary">Explore Operations</a>
+
+                </div>
+            </div>
+        </section>
+        <section id="calculator" class="calculator">
+            <div class="calculator-card">
+                <div class="screen">
+                    <input type="text" id="screen" placeholder="12+24">
+                </div>
+                <div class="calc-btn">
+                    <div class="operation-btn"><button id="clear-btn">AC</button></div>
+                    <div class="operation-btn"><button id="sqr-btn">√</button></div>
+                   <div class="operation-btn"><button id="percent-btn">%</button></div>
+                   <div class="operation-btn"><button id="div-btn">÷</button></div>
+                    <div class="operation-btn"><button class="num-btn">7</button></div>
+                    <div class="operation-btn"><button class="num-btn">8</button></div>
+                    <div class="operation-btn"><button class="num-btn">9</button></div>
+                    <div class="operation-btn"><button id="mult-btn">×</button></div>
+                    <div class="operation-btn"><button class="num-btn">4</button></div>
+                    <div class="operation-btn"><button class="num-btn">5</button></div>
+                    <div class="operation-btn"><button class="num-btn">6</button></div>
+                    <div class="operation-btn"><button id="sub-btn">-</button></div>
+                    <div class="operation-btn"><button class="num-btn">1</button></div>
+                    <div class="operation-btn"><button class="num-btn">2</button></div>
+                    <div class="operation-btn"><button class="num-btn">3</button></div>
+                    <div class="operation-btn"><button id="add-btn">+</button></div>
+                    <div class="operation-btn"><button id="off-btn">OFF</button></div>
+                    <div class="operation-btn"><button class="num-btn">0</button></div>
+                    <div class="operation-btn"><button class="dot-btn">.</button></div>
+                    <div class="operation-btn"><button id="equal-btn">=</button></div>
+                </div>
+            </div>
+        </section>
+    </main>
 </body>
 </html>
