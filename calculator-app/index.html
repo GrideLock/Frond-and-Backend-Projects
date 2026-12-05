@@ -10,10 +10,10 @@
     <header id="header" class="header">
         <div class="logo"><h2><span>Calcu</span>lator</h2></div>
         <nav class="navbar">
-            <ul><li><a href="#home">Home</a></li></ul>
+            <ul><li><a href="#home" class="active">Home</a></li></ul>
             <ul><li><a href="#calculator">Calculator</a></li></ul>
-            <ul><li><a href="#">Operations</a></li></ul>
-            <ul><li><a href="#">Convertion</a></li></ul>
+            <ul><li><a href="#operation">Operations</a></li></ul>
+            <ul><li><a href="#conversion">Conversion</a></li></ul>
         </nav>
     </header>
     <main id="app" class="app">
@@ -45,19 +45,19 @@
                     <div class="operation-btn"><button id="clear-btn">AC</button></div>
                     <div class="operation-btn"><button id="sqr-btn">√</button></div>
                    <div class="operation-btn"><button id="percent-btn">%</button></div>
-                   <div class="operation-btn"><button id="div-btn">÷</button></div>
+                   <div class="operation-btn"><button id="div-btn" class="op-btn">÷</button></div>
                     <div class="operation-btn"><button class="num-btn">7</button></div>
                     <div class="operation-btn"><button class="num-btn">8</button></div>
                     <div class="operation-btn"><button class="num-btn">9</button></div>
-                    <div class="operation-btn"><button id="mult-btn">×</button></div>
+                    <div class="operation-btn"><button id="mult-btn" class="op-btn">×</button></div>
                     <div class="operation-btn"><button class="num-btn">4</button></div>
                     <div class="operation-btn"><button class="num-btn">5</button></div>
                     <div class="operation-btn"><button class="num-btn">6</button></div>
-                    <div class="operation-btn"><button id="sub-btn">-</button></div>
+                    <div class="operation-btn"><button id="sub-btn" class="op-btn">-</button></div>
                     <div class="operation-btn"><button class="num-btn">1</button></div>
                     <div class="operation-btn"><button class="num-btn">2</button></div>
                     <div class="operation-btn"><button class="num-btn">3</button></div>
-                    <div class="operation-btn"><button id="add-btn">+</button></div>
+                    <div class="operation-btn"><button id="add-btn" class="op-btn">+</button></div>
                     <div class="operation-btn"><button id="off-btn">OFF</button></div>
                     <div class="operation-btn"><button class="num-btn">0</button></div>
                     <div class="operation-btn"><button class="dot-btn">.</button></div>
@@ -66,5 +66,6 @@
             </div>
         </section>
     </main>
+    <script src="script.js" defer></script>
 </body>
 </html>
