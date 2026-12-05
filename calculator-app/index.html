@@ -12,7 +12,7 @@
         <nav class="navbar">
             <ul><li><a href="#home" class="active">Home</a></li></ul>
             <ul><li><a href="#calculator">Calculator</a></li></ul>
-            <ul><li><a href="#operation">Operations</a></li></ul>
+            <ul><li><a href="#operations">Operations</a></li></ul>
             <ul><li><a href="#conversion">Conversion</a></li></ul>
         </nav>
     </header>
@@ -65,6 +65,17 @@
                 </div>
             </div>
         </section>
+        <section id="operations" class="operations">
+            <div class="operations-card">
+                <div class="operations-header">
+                    <h2>Saved <span>Operations</span></h2>
+                    <p class="operations-subtitle">Real-time history loaded from PostgreSQL</p>
+                </div>
+                <ul id="operations-list" class="operations-list">
+                    <!-- JavaScript will fill this list from PostgreSQL -->
+                </ul>
+            </div>
+</section>
     </main>
     <script src="script.js" defer></script>
 </body>

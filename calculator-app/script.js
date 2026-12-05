@@ -10,6 +10,7 @@ const offBtn = document.getElementById("off-btn");
 const dotBtn = document.querySelector(".dot-btn");
 const opBtns = document.querySelectorAll(".op-btn");
 const equalBtn = document.getElementById("equal-btn");
+const operationsList = document.getElementById("operations-list");
 
 let firstNum = "";
 let selectOperator = null;
@@ -24,6 +25,9 @@ navbarEl.forEach(link => {
         navbarEl.forEach(item => item.classList.remove('active'));
 
         this.classList.add('active')
+        if(this.getAttribute("href") === "#operations"){
+        fetchCalculations();
+}
     })
 });
 
@@ -116,6 +120,7 @@ async function fetchCalculations(){
         }
         const data = await response.json();
         console.log("Saved PostgreSQL calculations:", data);
+        renderOperations(data);
         return data;
     } catch(error){
         console.error("Could not fetch calculations from server:", error);
@@ -145,6 +150,64 @@ async function saveCalculation(expression, result){
     } catch(error){
         console.error("Could not save calculation to server:", error);
     }
+}
+
+
+async function deleteCalculation(id){
+    try{
+        const response = await fetch(`${BASE_URL}/calculations/${id}`, {
+            method: "DELETE"
+        });
+        if(!response.ok){
+            throw new Error(`HTTP error: ${response.status}`);
+        }
+        await fetchCalculations();
+    } catch(error){
+        console.error("Could not delete calculation:", error);
+    }
+}
+
+function renderOperations(calculations){
+    if(!operationsList) return;
+    operationsList.innerHTML = "";
+
+    if(calculations.length === 0){
+        const empty = document.createElement("li");
+        empty.className = "operation-empty";
+        empty.textContent = "No saved calculations yet.";
+        operationsList.appendChild(empty);
+        return;
+    }
+
+    calculations.forEach(item => {
+        const li = document.createElement("li");
+        li.className = "operation-item";
+
+        const info = document.createElement("div");
+        info.className = "operation-info";
+
+        const expr = document.createElement("span");
+        expr.className = "operation-expr";
+        expr.textContent = `${item.expression} = ${item.result}`;
+
+        const time = document.createElement("small");
+        time.className = "operation-time";
+        time.textContent = new Date(item.created_at).toLocaleString();
+
+        info.appendChild(expr);
+        info.appendChild(time);
+
+        const delBtn = document.createElement("button");
+        delBtn.className = "delete-btn";
+        delBtn.textContent = "Delete";
+        delBtn.addEventListener("click", function(){
+            deleteCalculation(item.id);
+        });
+
+        li.appendChild(info);
+        li.appendChild(delBtn);
+        operationsList.appendChild(li);
+    });
 }
 
 async function calculate(){

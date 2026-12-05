@@ -68,3 +68,13 @@ def create_calculation(payload: calculationCreate,
     session.commit()
     session.refresh(calc)
     return calc
+
+
+@app.delete("/calculations/{calc_id}")
+def delete_calculation(calc_id: int, session: Session = Depends(get_session)):
+    calc = session.get(calculation, calc_id)
+    if not calc:
+        raise HTTPException(status_code=404, detail="Calculation not found")
+    session.delete(calc)
+    session.commit()
+    return {"deleted_id": calc_id}
