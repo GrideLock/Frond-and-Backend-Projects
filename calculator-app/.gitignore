@@ -1,0 +1,5 @@
+.env
+.venv/
+__pycache__/
+
+DATABASE_URL=postgresql://postgres:gentPass@localhost:5432/calculator_db

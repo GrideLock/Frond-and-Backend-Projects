@@ -1,4 +1,4 @@
-const BASE_URL = "http://127.0.0.1:8000";
+const BASE_URL = "http://127.0.0.1:8001";
 
 const navbarEl = document.querySelectorAll(".navbar a");
 const calcScreen = document.getElementById("screen");
