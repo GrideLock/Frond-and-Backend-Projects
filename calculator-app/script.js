@@ -48,6 +48,18 @@ function renderScreen(){
             updateDisplay();
         });
     });
+
+    dotBtn.addEventListener("click", function(){
+        if(!isOn) return;
+        if(currentNum.includes(".")) return;
+
+        if(currentNum === "" || currentNum === "Error"){
+            currentNum = "0.";
+        } else {
+            currentNum += ".";
+        }
+        updateDisplay();
+    });
 }
 function calculatorState(){
    offBtn.addEventListener("click", function(){
@@ -63,9 +75,38 @@ function calculatorState(){
     clearBtn.addEventListener("click", function(){
         if(!isOn) return;
         resetState();
-    })
+    });
 
-    
+    sqrBtn.addEventListener("click", async function(){
+        if(!isOn || currentNum === "") return;
+        const num = parseFloat(currentNum);
+        if(isNaN(num) || num < 0){
+            currentNum = "Error";
+            updateDisplay();
+            return;
+        }
+        const result = Math.sqrt(num);
+        currentNum = String(result);
+        updateDisplay();
+
+        if(selectOperator === null){
+            await saveCalculation(`√(${num})`, result);
+        }
+    });
+
+    percentBtn.addEventListener("click", async function(){
+        if(!isOn || currentNum === "") return;
+        const num = parseFloat(currentNum);
+        if(isNaN(num)) return;
+
+        const result = num / 100;
+        currentNum = String(result);
+        updateDisplay();
+
+        if(selectOperator === null){
+            await saveCalculation(`${num}%`, result);
+        }
+    });
 }
 async function fetchCalculations(){
     try{
