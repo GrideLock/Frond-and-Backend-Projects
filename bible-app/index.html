@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JC-Bible App</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+</head>
+<body>
+    <header id="header" class="header">
+        <div class="logo"><h2><i class="ri-cross-fill"></i>JC-Bible</h2></div>
+        <nav class="navlink">
+            <ul>
+                <li><a href="#home"><i class="ri-home-5-line"></i>Home</a></li>
+                <li><a href="#bible"><i class="ri-book-open-line"></i>Bible</a></li>
+                <li><a href="#lessons"><i class="ri-book-marked-line"></i>Lessons</a></li>
+                <li><a href="#discover"><i class="ri-compass-3-line"></i>Discover</a></li>
+                <li><a href="#you"><i class="ri-user-3-line"></i>You</a></li>
+            </ul>
+        </nav>
+        <div class="header-actions">
+            <div class="search-icon"><i class="ri-search-line"></i></div>
+        </div>
+        <div class="theme-toggle">
+            <i class="ri-sun-line"></i>
+            <i class="ri-moon-line"></i>
+        </div>
+    </header>
+    <main id="app">
+        <section id="home">
+            <p>Good Morning, User</p>
+            <div class="verse-of-the-day-card">
+                <p>Verse of the day</p>
+                <h4>John 1:1</h4>
+                <p>1 In the beginning was the Word, and the Word was with God, and the Word was God.</p>
+            </div>
+            <div class="quick-access">
+                <h4>Continue Reading</h4>
+            </div>
+        </section>
+        <section id="bible">
+            <div class="reader-toolbar">
+                <div class="select-field">
+                    <label for="book">Book</label>
+                    <select id="book">
+                        <!-- JS will add all 66 books here cleanly -->
+                        <option value="Genesis">Genesis</option>
+                    </select>
+                </div>
+                <div class="select-field">
+                    <label for="chapter">Chapter</label>
+                    <select id="chapter">
+                        <!-- JS will add the chapters based on the chosen book -->
+                         <option value="1">1</option>
+                    </select>
+                </div>
+                <div class="select-field">
+                    <label for="translation">Version</label>
+                        <select id="translation">
+                            <option value="web">WEB</option>
+                            <option value="kjv">KJV</option>
+                            <option value="bbe">BBE</option>
+                         </select>
+                </div>
+            </div>
+            <article id="scripture-content" class="scripture-content">
+                    <div class="chapter-heading">
+                        <h2 id="chapter-title">John 1</h2>
+                        <span id="chapter-translation" class="version-pill">WEB</span>
+                    </div>
+
+                    <div id="verses-container" class="verses-container">
+                        <!-- Sample verse showing the structure JS will generate from the API -->
+                        <p class="verse" data-verse="1">
+                            <sup>1</sup> In the beginning was the Word, and the Word was with God, and the Word was God.
+                        </p>
+                        <p class="verse" data-verse="2">
+                            <sup>2</sup> The same was in the beginning with God.
+                        </p>
+                    </div>
+            </article>
+            <div id="verse-action-bar" class="verse-action-bar hidden">
+            <div class="action-bar-top">
+                <span id="selected-verse-ref">John 1:1</span>
+                <button type="button" id="close-action-bar" aria-label="Close">
+                    <i class="ri-close-line"></i>
+                </button>
+            </div>
+
+            <div class="action-bar-controls">
+                <!-- Highlight color dots -->
+                    <div class="highlight-colors">
+                        <button type="button" class="color-dot yellow" data-color="yellow" aria-label="Highlight yellow"></button>
+                        <button type="button" class="color-dot green" data-color="green" aria-label="Highlight green"></button>
+                        <button type="button" class="color-dot blue" data-color="blue" aria-label="Highlight blue"></button>
+                        <button type="button" class="color-dot pink" data-color="pink" aria-label="Highlight pink"></button>
+                    </div>
+
+                    <!-- Bookmark, Note, Copy actions -->
+                    <div class="verse-actions">
+                        <button type="button" id="bookmark-btn">
+                            <i class="ri-bookmark-line"></i> Bookmark
+                        </button>
+                        <button type="button" id="note-toggle-btn">
+                            <i class="ri-sticky-note-line"></i> Note
+                        </button>
+                        <button type="button" id="copy-verse-btn">
+                            <i class="ri-file-copy-line"></i> Copy
+                        </button>
+                    </div>
+            </div>
+
+            <!-- Expandable study note box (saves to FastAPI + PostgreSQL) -->
+                    <div id="note-box" class="note-box hidden">
+                        <textarea id="verse-note-input" rows="3" placeholder="Write your reflection or study note..."></textarea>
+                        <button type="button" id="save-note-btn">
+                            <i class="ri-save-line"></i> Save Note
+                        </button>
+                    </div>
+            </div>
+            <div class="reader-controls">
+                <div class="font-controls">
+                    <button type="button" id="font-decrease" aria-label="Decrease font size">A-</button>
+                    <button type="button" id="font-increase" aria-label="Increase font size">A+</button>
+                </div>
+
+                <div class="chapter-nav">
+                    <button type="button" id="prev-chapter" aria-label="Previous chapter">
+                        <i class="ri-arrow-left-s-line"></i>
+                    </button>
+                    <button type="button" id="next-chapter" aria-label="Next chapter">
+                        <i class="ri-arrow-right-s-line"></i>
+                    </button>
+                </div>
+            </div>
+
+        </section>
+    <section id="lessons" class="lessons">
+        <div class="section-header">
+            <h2><i class="ri-book-marked-line"></i> Guided Lessons &amp; Plans</h2>
+            <p class="section-subtitle">Structured reading plans to grow day by day</p>
+        </div>
+
+        <div id="lessons-grid" class="lessons-grid">
+            <div class="lesson-card" data-plan-id="peace-7">
+                <span class="lesson-badge">7 Days</span>
+                <h3>Finding Peace</h3>
+                <p>Daily passages from Psalms and the Gospels for calm and clarity.</p>
+                <div class="progress-bar">
+                    <div class="progress-fill" style="width: 30%;"></div>
+                </div>
+                <button type="button" class="lesson-btn">Continue Plan</button>
+            </div>
+
+            <div class="lesson-card" data-plan-id="john-21">
+                <span class="lesson-badge">21 Days</span>
+                <h3>Gospel of John</h3>
+                <p>Walk chapter by chapter through the life and words of Jesus.</p>
+                <div class="progress-bar">
+                    <div class="progress-fill" style="width: 0%;"></div>
+                </div>
+                <button type="button" class="lesson-btn">Start Plan</button>
+            </div>
+
+            <div class="lesson-card" data-plan-id="proverbs-31">
+                <span class="lesson-badge">31 Days</span>
+                <h3>Daily Wisdom in Proverbs</h3>
+                <p>One chapter of Proverbs each day for practical wisdom.</p>
+                <div class="progress-bar">
+                    <div class="progress-fill" style="width: 0%;"></div>
+                </div>
+                <button type="button" class="lesson-btn">Start Plan</button>
+            </div>
+        </div>
+    </section>
+    <section id="discover" class="discover">
+            <div class="section-header">
+                <h2><i class="ri-compass-3-line"></i> Discover Scripture</h2>
+                <p class="section-subtitle">Look up any passage (e.g. "Psalm 23" or "Romans 8:28") or browse by topic</p>
+            </div>
+
+            <form id="discover-search-form" class="search-bar">
+                <i class="ri-search-line"></i>
+                <input type="text" id="bible-search-input" placeholder='Search a verse like "John 3:16" or "Psalm 23:1-4"...' required>
+                <button type="submit" id="bible-search-btn">Search</button>
+            </form>
+
+            <div class="topic-pills">
+                <button type="button" class="topic-pill" data-ref="Philippians 4:6-7">Peace</button>
+                <button type="button" class="topic-pill" data-ref="Hebrews 11:1">Faith</button>
+                <button type="button" class="topic-pill" data-ref="Isaiah 41:10">Strength</button>
+                <button type="button" class="topic-pill" data-ref="1 Corinthians 13:4-7">Love</button>
+                <button type="button" class="topic-pill" data-ref="James 1:5">Wisdom</button>
+                <button type="button" class="topic-pill" data-ref="Jeremiah 29:11">Hope</button>
+            </div>
+
+            <div id="discover-results" class="discover-results">
+                <!-- JS displays searched verses or topic passages here -->
+            </div>
+    </section>
+        <section id="you" class="you">
+    <div class="section-header">
+        <h2><i class="ri-user-3-line"></i> Your Study Hub</h2>
+        <p class="section-subtitle">Bookmarks, highlights, and notes saved in PostgreSQL</p>
+    </div>
+
+    <div class="you-stats">
+        <div class="stat-card">
+            <span id="bookmarks-count" class="stat-number">0</span>
+            <span class="stat-label">Bookmarks</span>
+        </div>
+        <div class="stat-card">
+            <span id="notes-count" class="stat-number">0</span>
+            <span class="stat-label">Notes</span>
+        </div>
+        <div class="stat-card">
+            <span id="highlights-count" class="stat-number">0</span>
+            <span class="stat-label">Highlights</span>
+        </div>
+    </div>
+
+    <div class="you-tabs">
+        <button type="button" class="you-tab active" data-tab="bookmarks">
+            <i class="ri-bookmark-line"></i> Bookmarks
+        </button>
+        <button type="button" class="you-tab" data-tab="notes">
+            <i class="ri-sticky-note-line"></i> Notes
+        </button>
+        <button type="button" class="you-tab" data-tab="highlights">
+            <i class="ri-mark-pen-line"></i> Highlights
+        </button>
+    </div>
+
+    <div id="you-content" class="you-content">
+        <!-- JS renders saved PostgreSQL items here with Edit & Delete buttons -->
+        <p class="empty-state">Your saved bookmarks, notes, and highlights will appear here.</p>
+    </div>
+</section>
+    </main>
+</body>
+</html>
