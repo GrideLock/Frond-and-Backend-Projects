@@ -6,68 +6,171 @@
     <title>JC-Bible App</title>
     <link rel="stylesheet" href="style.css">
     <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
 </head>
 <body>
     <header id="header" class="header">
-        <div class="logo"><h2><i class="ri-cross-fill"></i>JC-Bible</h2></div>
+        <div class="logo"><h2><i class="ri-cross-fill"></i>JC-BIBLE</h2></div>
         <nav class="navlink">
             <ul>
-                <li><a href="#home"><i class="ri-home-5-line"></i>Home</a></li>
+                <li><a href="#home" class="active"><i class="ri-home-5-line"></i>Home</a></li>
                 <li><a href="#bible"><i class="ri-book-open-line"></i>Bible</a></li>
                 <li><a href="#lessons"><i class="ri-book-marked-line"></i>Lessons</a></li>
                 <li><a href="#discover"><i class="ri-compass-3-line"></i>Discover</a></li>
                 <li><a href="#you"><i class="ri-user-3-line"></i>You</a></li>
             </ul>
         </nav>
-        <div class="header-actions">
-            <div class="search-icon"><i class="ri-search-line"></i></div>
-        </div>
-        <div class="theme-toggle">
-            <i class="ri-sun-line"></i>
-            <i class="ri-moon-line"></i>
+        <div class="header-right">
+            <div class="header-actions">
+                <div class="search-icon" title="Search Scripture"><i class="ri-search-line"></i></div>
+            </div>
+            <div class="theme-toggle">
+                <i class="ri-sun-line" data-theme="light" title="Light Mode"></i>
+                <i class="ri-book-2-line" data-theme="sepia" title="Sepia Reading Mode"></i>
+                <i class="ri-moon-line" data-theme="dark" title="Dark Mode"></i>
+            </div>
         </div>
     </header>
     <main id="app">
-        <section id="home">
-            <p>Good Morning, User</p>
-            <div class="verse-of-the-day-card">
-                <p>Verse of the day</p>
-                <h4>John 1:1</h4>
-                <p>1 In the beginning was the Word, and the Word was with God, and the Word was God.</p>
+        <section id="home" class="home">
+            <div class="home-greeting">
+                <div>
+                    <p id="greeting-text" class="greeting-text">Good Morning</p>
+                    <p id="today-date" class="today-date">Today's Devotional</p>
+                </div>
+                <div class="streak-pill" title="Daily reading streak">
+                    <i class="ri-fire-fill"></i>
+                    <span id="streak-count">1</span> Day Streak
+                </div>
             </div>
+
+            <div class="verse-of-the-day-card">
+                <div class="votd-top">
+                    <span class="votd-badge"><i class="ri-sparkling-2-line"></i> Verse of the Day</span>
+                    <button type="button" id="votd-next-btn" class="votd-icon-btn" title="Show another verse" aria-label="Show another verse">
+                        <i class="ri-refresh-line"></i>
+                    </button>
+                </div>
+                <blockquote id="votd-text" class="votd-text">
+                    "In the beginning was the Word, and the Word was with God, and the Word was God."
+                </blockquote>
+                <p id="votd-ref" class="votd-ref">John 1:1 &middot; WEB</p>
+                <div class="votd-actions">
+                    <button type="button" id="votd-read-btn" class="votd-btn votd-btn-primary">
+                        <i class="ri-book-open-line"></i> Read Chapter
+                    </button>
+                    <button type="button" id="votd-bookmark-btn" class="votd-btn">
+                        <i class="ri-bookmark-line"></i> <span>Save</span>
+                    </button>
+                    <button type="button" id="votd-copy-btn" class="votd-btn">
+                        <i class="ri-file-copy-line"></i> <span>Copy</span>
+                    </button>
+                </div>
+            </div>
+
             <div class="quick-access">
-                <h4>Continue Reading</h4>
+                <div class="quick-access-header">
+                    <h3><i class="ri-bookmark-3-line"></i> Continue Reading</h3>
+                    <span id="continue-version" class="version-pill">WEB</span>
+                </div>
+
+                <div class="continue-card">
+                    <div class="continue-icon">
+                        <i class="ri-book-open-fill"></i>
+                    </div>
+                    <div class="continue-info">
+                        <span class="continue-label">Last Read Passage</span>
+                        <h4 id="continue-passage">John 1</h4>
+                        <p id="continue-preview" class="continue-preview">In the beginning was the Word, and the Word was with God...</p>
+                        <div class="continue-progress">
+                            <div class="progress-bar">
+                                <div id="continue-progress-fill" class="progress-fill" style="width: 15%;"></div>
+                            </div>
+                            <span id="continue-progress-text" class="progress-label">Chapter 1 of 21</span>
+                        </div>
+                    </div>
+                    <button type="button" id="resume-reading-btn" class="resume-btn">
+                        Resume <i class="ri-arrow-right-line"></i>
+                    </button>
+                </div>
+
+                <div class="quick-chapters">
+                    <span class="quick-chapters-label">Quick Jump:</span>
+                    <button type="button" class="chapter-chip" data-book="Psalms" data-chapter="23">Psalm 23</button>
+                    <button type="button" class="chapter-chip" data-book="John" data-chapter="3">John 3</button>
+                    <button type="button" class="chapter-chip" data-book="Romans" data-chapter="8">Romans 8</button>
+                    <button type="button" class="chapter-chip" data-book="Proverbs" data-chapter="3">Proverbs 3</button>
+                    <button type="button" class="chapter-chip" data-book="Genesis" data-chapter="1">Genesis 1</button>
+                    <button type="button" class="chapter-chip" data-book="Matthew" data-chapter="5">Matthew 5</button>
+                </div>
+            </div>
+
+            <div class="home-cards-grid">
+                <div class="feature-card">
+                    <div class="feature-card-icon"><i class="ri-heart-pulse-line"></i></div>
+                    <div class="feature-card-body">
+                        <h4>Daily Guided Reflection</h4>
+                        <p>Take two quiet minutes to meditate on today's passage and follow a structured plan.</p>
+                        <button type="button" id="home-lessons-btn" class="text-action-btn">
+                            Explore Lessons <i class="ri-arrow-right-s-line"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="feature-card">
+                    <div class="feature-card-icon"><i class="ri-sticky-note-2-line"></i></div>
+                    <div class="feature-card-body">
+                        <h4>Your Study Activity</h4>
+                        <p>Review your saved bookmarks, highlights, and personal notes in one place.</p>
+                        <button type="button" id="home-you-btn" class="text-action-btn">
+                            Open Your Hub <i class="ri-arrow-right-s-line"></i>
+                        </button>
+                    </div>
+                </div>
             </div>
         </section>
         <section id="bible">
             <div class="reader-toolbar">
                 <div class="select-field">
+                    <label for="language">Language</label>
+                    <select id="language">
+                        <option value="eng">English</option>
+                    </select>
+                </div>
+                <div class="select-field">
+                    <label for="translation">Version</label>
+                    <select id="translation">
+                        <option value="BSB">BSB — Berean Standard Bible</option>
+                        <option value="eng_kjv">KJV — King James Version</option>
+                        <option value="ENGWEBP">WEB — World English Bible</option>
+                    </select>
+                </div>
+                <div class="select-field">
                     <label for="book">Book</label>
                     <select id="book">
-                        <!-- JS will add all 66 books here cleanly -->
                         <option value="Genesis">Genesis</option>
                     </select>
                 </div>
                 <div class="select-field">
                     <label for="chapter">Chapter</label>
                     <select id="chapter">
-                        <!-- JS will add the chapters based on the chosen book -->
-                         <option value="1">1</option>
+                        <option value="1">1</option>
                     </select>
-                </div>
-                <div class="select-field">
-                    <label for="translation">Version</label>
-                        <select id="translation">
-                            <option value="web">WEB</option>
-                            <option value="kjv">KJV</option>
-                            <option value="bbe">BBE</option>
-                         </select>
                 </div>
             </div>
             <article id="scripture-content" class="scripture-content">
                     <div class="chapter-heading">
-                        <h2 id="chapter-title">John 1</h2>
-                        <span id="chapter-translation" class="version-pill">WEB</span>
+                        <div class="chapter-heading-text">
+                            <span id="chapter-meta" class="chapter-meta">New Testament &middot; Gospels</span>
+                            <h2 id="chapter-title">John 1</h2>
+                            <p id="chapter-subtitle" class="chapter-subtitle">The Word Became Flesh</p>
+                        </div>
+                        <div class="chapter-heading-badges">
+                            <span id="chapter-translation" class="version-pill">WEB</span>
+                            <span id="chapter-verse-count" class="verse-count-pill"></span>
+                        </div>
                     </div>
 
                     <div id="verses-container" class="verses-container">
@@ -238,5 +341,6 @@
     </div>
 </section>
     </main>
+    <script src="script.js" defer></script>
 </body>
 </html>
