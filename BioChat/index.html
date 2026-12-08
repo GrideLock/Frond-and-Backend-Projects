@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BioChat WebApp</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
+</head>
+<body>
+    <!-- 1. Offline / Syncing Status Banner -->
+<div id="connection-banner" class="connection-banner hidden" role="status">
+    <i class="ri-wifi-off-line"></i>
+    <span id="connection-text">You are offline. Messages will be queued and sent when you reconnect.</span>
+</div>
+
+<!-- 2. Main Split-Screen App Shell -->
+<div class="chat-app">
+    <!-- LEFT SIDEBAR: Rooms & Contacts -->
+    <aside id="sidebar" class="sidebar">
+        <header class="sidebar-header">
+            <div class="brand">
+                <i class="ri-chat-smile-3-fill"></i>
+                <h1>BioChat</h1>
+            </div>
+            <div class="sidebar-actions">
+                <button type="button" id="new-room-btn" class="icon-btn" title="New Room" aria-label="Create new room">
+                    <i class="ri-add-circle-line"></i>
+                </button>
+                <button type="button" id="theme-toggle-btn" class="icon-btn" title="Toggle Theme" aria-label="Toggle theme">
+                    <i class="ri-moon-line"></i>
+                </button>
+            </div>
+        </header>
+
+        <!-- Search Rooms / Messages -->
+        <div class="sidebar-search">
+            <i class="ri-search-line"></i>
+            <input type="text" id="chat-search-input" placeholder="Search rooms or contacts...">
+        </div>
+
+        <!-- Filter Tabs -->
+        <div class="sidebar-tabs">
+            <button type="button" class="sidebar-tab active" data-filter="all">All</button>
+            <button type="button" class="sidebar-tab" data-filter="rooms">Rooms</button>
+            <button type="button" class="sidebar-tab" data-filter="direct">Direct</button>
+        </div>
+
+        <!-- Conversation List -->
+        <ul id="chat-list" class="chat-list">
+            <li class="chat-item active" data-room="general">
+                <div class="avatar">
+                    <i class="ri-hashtag"></i>
+                    <span class="status-dot online"></span>
+                </div>
+                <div class="chat-item-info">
+                    <div class="chat-item-top">
+                        <span class="chat-name">General Lounge</span>
+                        <span class="chat-time">Now</span>
+                    </div>
+                    <div class="chat-item-bottom">
+                        <p class="chat-preview">Welcome to BioChat!</p>
+                        <span class="unread-badge hidden">0</span>
+                    </div>
+                </div>
+            </li>
+
+            <li class="chat-item" data-room="developers">
+                <div class="avatar">
+                    <i class="ri-code-s-slash-line"></i>
+                    <span class="status-dot online"></span>
+                </div>
+                <div class="chat-item-info">
+                    <div class="chat-item-top">
+                        <span class="chat-name">Dev &amp; FastAPI</span>
+                        <span class="chat-time">Today</span>
+                    </div>
+                    <div class="chat-item-bottom">
+                        <p class="chat-preview">Share code and project ideas</p>
+                        <span class="unread-badge hidden">0</span>
+                    </div>
+                </div>
+            </li>
+        </ul>
+
+        <!-- Logged-In User Footer -->
+        <footer class="sidebar-footer">
+            <div class="user-profile">
+                <div class="avatar small" id="current-user-avatar">U</div>
+                <div class="user-meta">
+                    <span id="current-username" class="user-name">Guest</span>
+                    <span id="user-network-status" class="user-status online">
+                        <i class="ri-checkbox-blank-circle-fill"></i> Online
+                    </span>
+                </div>
+            </div>
+            <button type="button" id="change-user-btn" class="icon-btn" title="Change Username" aria-label="Change username">
+                <i class="ri-user-settings-line"></i>
+            </button>
+        </footer>
+    </aside>
+
+    <!-- RIGHT WORKSPACE: Active Conversation -->
+    <main id="chat-main" class="chat-main">
+        <!-- Active Chat Header -->
+        <header class="chat-header">
+            <div class="chat-header-left">
+                <button type="button" id="mobile-back-btn" class="icon-btn mobile-only" aria-label="Back to chats">
+                    <i class="ri-arrow-left-line"></i>
+                </button>
+                <div class="avatar" id="active-room-avatar">
+                    <i class="ri-hashtag"></i>
+                </div>
+                <div class="active-chat-meta">
+                    <h2 id="active-room-name">General Lounge</h2>
+                    <p id="active-room-status" class="room-status">Connected &middot; Real-time sync</p>
+                </div>
+            </div>
+
+            <div class="chat-header-actions">
+                <span id="pending-sync-badge" class="pending-badge hidden">
+                    <i class="ri-time-line"></i> <span id="pending-count">0</span> queued
+                </span>
+                <button type="button" id="room-info-btn" class="icon-btn" title="Room Info" aria-label="Room info">
+                    <i class="ri-information-line"></i>
+                </button>
+            </div>
+        </header>
+
+        <!-- Scrollable Messages Feed -->
+        <section id="messages-container" class="messages-container" aria-live="polite">
+            <div class="date-divider"><span>Today</span></div>
+
+            <!-- Sample Incoming Message -->
+            <div class="message incoming">
+                <div class="avatar small">B</div>
+                <div class="message-bubble">
+                    <span class="message-sender">BioChat Bot</span>
+                    <p class="message-text">Welcome to BioChat! Messages sync live online and queue automatically when offline.</p>
+                    <div class="message-meta">
+                        <span class="message-time">19:20</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Sample Outgoing Message (with delivery status icon) -->
+            <div class="message outgoing">
+                <div class="message-bubble">
+                    <p class="message-text">Awesome! Ready to start chatting.</p>
+                    <div class="message-meta">
+                        <span class="message-time">19:21</span>
+                        <i class="ri-check-double-line status-icon sent" title="Delivered"></i>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Live Typing Indicator -->
+        <div id="typing-indicator" class="typing-indicator hidden">
+            <span id="typing-text">Someone is typing...</span>
+        </div>
+
+        <!-- Bottom Message Input Composer -->
+        <form id="message-form" class="message-composer">
+            <button type="button" id="emoji-btn" class="icon-btn" title="Emoji" aria-label="Insert emoji">
+                <i class="ri-emotion-happy-line"></i>
+            </button>
+            <input
+                type="text"
+                id="message-input"
+                placeholder="Type a message..."
+                autocomplete="off"
+                required
+            >
+            <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">
+                <i class="ri-send-plane-2-fill"></i>
+            </button>
+        </form>
+    </main>
+</div>
+
+<!-- 3. Username / Join Modal -->
+<div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="modal-card">
+        <div class="modal-brand">
+            <i class="ri-chat-smile-3-fill"></i>
+            <h2 id="auth-modal-title">Join BioChat</h2>
+        </div>
+        <p class="modal-subtitle">Choose a display name to start chatting online or offline.</p>
+        <form id="auth-form">
+            <input type="text" id="username-input" placeholder="Enter your name (e.g. Emmanuel)" maxlength="24" required>
+            <button type="submit" class="primary-btn">Start Chatting</button>
+        </form>
+    </div>
+</div>
+
+<script src="script.js" defer></script>
+</body>
+</html>
