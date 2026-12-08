@@ -1,5 +1,9 @@
-const API_BASE_URL = "http://127.0.0.1:8002";
-const HELLOAO_API = "https://bible.helloao.org/api";
+const IS_LOCAL_HOST =
+    window.location.protocol === "file:" ||
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1";
+
+const API_BASE_URL = IS_LOCAL_HOST ? "http://127.0.0.1:8002" : window.location.origin;
 
 const themeIcons = document.querySelectorAll(".theme-toggle i[data-theme]");
 
@@ -129,18 +133,14 @@ const BOOK_CHAPTER_COUNTS = Object.fromEntries(BIBLE_BOOKS.map(([name, chapters]
 const BOOK_USFM_CODES = Object.fromEntries(BIBLE_BOOKS.map(([name, , code]) => [name, code]));
 const USFM_TO_CANONICAL = Object.fromEntries(BIBLE_BOOKS.map(([name, , code]) => [code, name]));
 
-const PRIORITY_LANGUAGES = [
-    "eng", "spa", "fra", "por", "deu", "nob", "nor", "swh", "swa", "kin",
-    "ara", "cmn", "zho", "hin", "kor", "jpn", "rus", "ita", "nld", "pol",
-    "ron", "swe", "dan", "fin", "tgl", "ind", "vie", "yor", "ibo", "hau"
-];
+const ALLOWED_LANGUAGE_ORDER = ["kifuliiru", "swahili", "french"];
 
 let translationsByLanguage = {};
 let translationsById = {};
 let booksCacheByTranslation = {};
 let currentTranslationBooks = [];
-let currentLanguage = localStorage.getItem("jc-bible-language") || "eng";
-let currentTranslationId = localStorage.getItem("jc-bible-translation") || "BSB";
+let currentLanguage = localStorage.getItem("jc-bible-language") || "kifuliiru";
+let currentTranslationId = localStorage.getItem("jc-bible-translation") || "";
 
 const BOOK_CATEGORIES = {
     Genesis: "Old Testament · Law (Pentateuch)",
@@ -370,158 +370,204 @@ function populateChapters(bookName, selectedChapter = 1) {
 }
 
 async function loadBooksForTranslation(translationId) {
+    if (!translationId) return getDefaultBooksList();
     if (booksCacheByTranslation[translationId]) {
         return booksCacheByTranslation[translationId];
     }
     try {
-        const response = await fetch(`${HELLOAO_API}/${encodeURIComponent(translationId)}/books.json`);
+        const response = await fetch(`${API_BASE_URL}/api/bibles/${encodeURIComponent(translationId)}/books`);
         if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
         const data = await response.json();
         const mapped = (data.books || []).map(b => ({
             id: b.id,
-            canonicalName: USFM_TO_CANONICAL[b.id] || b.commonName || b.name,
-            name: b.commonName || b.name || USFM_TO_CANONICAL[b.id] || b.id,
-            numberOfChapters: Number(b.numberOfChapters) || BOOK_CHAPTER_COUNTS[USFM_TO_CANONICAL[b.id]] || 1
+            canonicalName: USFM_TO_CANONICAL[b.id] || b.name || b.id,
+            name: b.name || USFM_TO_CANONICAL[b.id] || b.id,
+            chapters: b.chapters || [],
+            numberOfChapters: (b.chapters || []).length || BOOK_CHAPTER_COUNTS[USFM_TO_CANONICAL[b.id]] || 1
         }));
         if (mapped.length > 0) {
             booksCacheByTranslation[translationId] = mapped;
             return mapped;
         }
     } catch (error) {
-        console.warn(`Could not fetch books.json for ${translationId}:`, error);
+        console.warn(`Could not fetch books from API.Bible for ${translationId}:`, error);
     }
     return getDefaultBooksList();
 }
 
-function formatCoverageTag(numBooks) {
-    if (!numBooks) return "";
-    if (numBooks >= 66) return "Full";
-    if (numBooks === 39) return "OT";
-    if (numBooks === 27) return "NT";
-    return `${numBooks} ${numBooks === 1 ? "book" : "books"}`;
-}
-
-function populateTranslationsForLanguage(langCode, preferredId = null) {
+function populateTranslationsForLanguage(langKey, preferredId = null) {
     if (!translationSelect) return;
-    const list = translationsByLanguage[langCode] || [];
-    if (list.length === 0) return;
-
+    const list = translationsByLanguage[langKey] || [];
     translationSelect.innerHTML = "";
+
+    if (list.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No versions available in this language on your API.Bible key";
+        translationSelect.appendChild(opt);
+        currentTranslationId = "";
+        return;
+    }
+
     list.forEach(t => {
         const opt = document.createElement("option");
         opt.value = t.id;
-        const baseName = t.shortName ? `${t.shortName} — ${t.englishName || t.name}` : (t.englishName || t.name || t.id);
-        const tag = formatCoverageTag(t.numberOfBooks);
-        opt.textContent = tag ? `${baseName} [${tag}]` : baseName;
+        const abbr = t.abbreviation ? `${t.abbreviation} — ` : "";
+        opt.textContent = `${abbr}${t.name}`;
         translationSelect.appendChild(opt);
     });
 
     const match = preferredId && list.some(t => t.id === preferredId)
         ? preferredId
-        : (langCode === "eng" && list.some(t => t.id === "BSB") ? "BSB" : list[0].id);
+        : list[0].id;
 
     translationSelect.value = match;
     currentTranslationId = match;
-    localStorage.setItem("jc-bible-language", langCode);
+    localStorage.setItem("jc-bible-language", langKey);
     localStorage.setItem("jc-bible-translation", match);
 }
 
-async function loadWorldwideTranslations() {
+async function loadApiBibleCatalog() {
     try {
-        const response = await fetch(`${HELLOAO_API}/available_translations.json`);
-        if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
+        const response = await fetch(`${API_BASE_URL}/api/bibles`);
+        if (!response.ok) {
+            const errData = await response.json().catch(() => ({}));
+            throw new Error(errData.detail || `HTTP error: ${response.status}`);
+        }
         const data = await response.json();
-        const all = data.translations || [];
-
-        const grouped = {};
-        const byId = {};
-
-        all.forEach(t => {
-            if (!t.id || !t.language) return;
-            const code = t.language;
-            if (!grouped[code]) grouped[code] = [];
-            grouped[code].push(t);
-            byId[t.id] = t;
-        });
-
-        // Prefer complete Bibles (66 books) first within each language
-        Object.keys(grouped).forEach(code => {
-            grouped[code].sort((a, b) => {
-                const booksDiff = (b.numberOfBooks || 0) - (a.numberOfBooks || 0);
-                if (booksDiff !== 0) return booksDiff;
-                return (a.englishName || a.name || "").localeCompare(b.englishName || b.name || "");
-            });
-        });
+        const languages = data.languages || [];
+        const grouped = data.biblesByLanguage || {};
 
         translationsByLanguage = grouped;
-        translationsById = byId;
+        translationsById = {};
+        Object.values(grouped).forEach(list => {
+            list.forEach(b => {
+                translationsById[b.id] = b;
+            });
+        });
 
         if (languageSelect) {
-            const langEntries = Object.keys(grouped).map(code => {
-                const sample = grouped[code][0];
-                const englishName = sample.languageEnglishName || code.toUpperCase();
-                const nativeName = sample.languageName && sample.languageName !== englishName
-                    ? ` (${sample.languageName})`
-                    : "";
-                return {
-                    code,
-                    label: `${englishName}${nativeName}`,
-                    priority: PRIORITY_LANGUAGES.indexOf(code)
-                };
-            });
-
-            langEntries.sort((a, b) => {
-                if (a.priority !== -1 && b.priority !== -1) return a.priority - b.priority;
-                if (a.priority !== -1) return -1;
-                if (b.priority !== -1) return 1;
-                return a.label.localeCompare(b.label);
-            });
-
             languageSelect.innerHTML = "";
-            langEntries.forEach(entry => {
+            languages.forEach(lang => {
                 const opt = document.createElement("option");
-                opt.value = entry.code;
-                opt.textContent = entry.label;
+                opt.value = lang.key;
+                opt.textContent = lang.count > 0
+                    ? `${lang.label} (${lang.count})`
+                    : `${lang.label} (0)`;
                 languageSelect.appendChild(opt);
             });
 
-            const activeLang = grouped[currentLanguage] ? currentLanguage : "eng";
+            // Pick saved language if it has Bibles, otherwise first language with Bibles
+            let activeLang = ALLOWED_LANGUAGE_ORDER.includes(currentLanguage) ? currentLanguage : "kifuliiru";
+            if (!grouped[activeLang] || grouped[activeLang].length === 0) {
+                const firstAvailable = ALLOWED_LANGUAGE_ORDER.find(k => grouped[k] && grouped[k].length > 0);
+                if (firstAvailable) activeLang = firstAvailable;
+            }
             currentLanguage = activeLang;
             languageSelect.value = activeLang;
             populateTranslationsForLanguage(activeLang, currentTranslationId);
         }
+        return true;
     } catch (error) {
-        console.warn("Could not load worldwide translations catalog; using defaults.", error);
+        console.error("Failed to load API.Bible catalog:", error);
+        if (versesContainer) {
+            versesContainer.innerHTML = `<p class="empty-state">${error.message}. Start FastAPI on port 8002 and add API_BIBLE_KEY to bible-app/.env.</p>`;
+        }
+        return false;
     }
 }
 
-function extractHelloaoText(contentArray) {
-    if (!Array.isArray(contentArray)) return "";
-    return contentArray
-        .map(part => {
-            if (typeof part === "string") return part;
-            if (part && typeof part === "object") {
-                if (typeof part.text === "string") return part.text;
-                if (Array.isArray(part.content)) return extractHelloaoText(part.content);
+function parseApiBibleHtml(htmlString) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(htmlString || "", "text/html");
+    const blocks = [];
+    let currentVerse = null;
+
+    function flushVerse() {
+        if (currentVerse && currentVerse.text.trim()) {
+            blocks.push({
+                type: "verse",
+                number: currentVerse.number,
+                text: currentVerse.text.replace(/\s+/g, " ").trim()
+            });
+        }
+        currentVerse = null;
+    }
+
+    function walkNodes(node) {
+        if (node.nodeType === Node.TEXT_NODE) {
+            const text = node.textContent || "";
+            if (currentVerse && text.trim()) {
+                currentVerse.text += (currentVerse.text ? " " : "") + text.trim();
             }
-            return "";
-        })
-        .join(" ")
-        .replace(/\s+/g, " ")
-        .trim();
+            return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+        const tag = node.tagName.toLowerCase();
+        const cls = (node.className || "").toString();
+
+        // Section headings in API.Bible USFM HTML (s, s1, s2, ms, ms1, d, mt, h1-h4)
+        if (
+            /^h[1-4]$/.test(tag) ||
+            /\b(s|s1|s2|ms|ms1|mr|d|mt|mt1)\b/.test(cls)
+        ) {
+            flushVerse();
+            const headingText = node.textContent.replace(/\s+/g, " ").trim();
+            if (headingText) {
+                blocks.push({ type: "heading", text: headingText });
+            }
+            return;
+        }
+
+        // Verse number markers (<span class="v" data-number="1">1</span>)
+        if (tag === "span" && /\bv\b/.test(cls)) {
+            flushVerse();
+            const rawNum = node.getAttribute("data-number") || node.textContent || "";
+            const num = parseInt(rawNum.trim(), 10);
+            if (!isNaN(num)) {
+                currentVerse = { number: num, text: "" };
+            }
+            return;
+        }
+
+        // Skip footnotes or chapter number markers
+        if (/\b(f|fe|x|c)\b/.test(cls)) return;
+
+        node.childNodes.forEach(child => walkNodes(child));
+    }
+
+    doc.body.childNodes.forEach(child => walkNodes(child));
+    flushVerse();
+
+    // Fallback if a translation didn't wrap verses with span.v
+    if (blocks.filter(b => b.type === "verse").length === 0) {
+        const plain = (doc.body.textContent || "").replace(/\s+/g, " ").trim();
+        if (plain) {
+            blocks.push({ type: "verse", number: 1, text: plain });
+        }
+    }
+
+    return blocks;
 }
 
 function getVersionBadgeLabel(translationId) {
     const meta = translationsById[translationId];
-    if (meta && meta.shortName) return meta.shortName;
-    return String(translationId || "BSB").toUpperCase();
+    if (meta && meta.abbreviation) return meta.abbreviation;
+    if (meta && meta.name) return meta.name.slice(0, 12);
+    return "API.BIBLE";
 }
 
 async function loadChapter(book, chapter, version = null, saveProgress = true) {
-    const translationId = version || (translationSelect ? translationSelect.value : currentTranslationId) || "BSB";
-    const badgeLabel = getVersionBadgeLabel(translationId);
+    const translationId = version || (translationSelect ? translationSelect.value : currentTranslationId);
+    if (!translationId) {
+        if (versesContainer) {
+            versesContainer.innerHTML = '<p class="empty-state">Select a Kifuliiru, Swahili, or French version above (make sure API_BIBLE_KEY is set in bible-app/.env).</p>';
+        }
+        return;
+    }
 
-    // Load the exact books available in this translation so OT-only / NT-only / partial Bibles never 404
+    const badgeLabel = getVersionBadgeLabel(translationId);
     const availableBooks = await loadBooksForTranslation(translationId);
     let activeEntry = availableBooks.find(b => b.canonicalName === book || b.id === book || b.name === book);
     let targetBook = book;
@@ -529,7 +575,6 @@ async function loadChapter(book, chapter, version = null, saveProgress = true) {
     let switchedNotice = "";
 
     if (!activeEntry && availableBooks.length > 0) {
-        // Requested book isn't included in this translation (e.g. Genesis in an NT-only Bible)
         activeEntry = availableBooks.find(b => b.canonicalName === "John") || availableBooks[0];
         switchedNotice = `${book} is not included in ${badgeLabel} — showing ${activeEntry.name} 1 instead.`;
         targetBook = activeEntry.canonicalName;
@@ -549,6 +594,10 @@ async function loadChapter(book, chapter, version = null, saveProgress = true) {
 
     const bookCode = (activeEntry && activeEntry.id) || BOOK_USFM_CODES[targetBook] || "JHN";
     const displayBookName = (activeEntry && activeEntry.name) || targetBook;
+    const chapterObj = activeEntry && activeEntry.chapters
+        ? activeEntry.chapters.find(c => Number(c.number) === chapterNum) || activeEntry.chapters[chapterNum - 1]
+        : null;
+    const chapterId = (chapterObj && chapterObj.id) || `${bookCode}.${chapterNum}`;
 
     if (chapterTitleEl) chapterTitleEl.textContent = `${displayBookName} ${chapterNum}`;
     if (chapterMetaEl) chapterMetaEl.textContent = BOOK_CATEGORIES[targetBook] || "Holy Scripture";
@@ -559,20 +608,22 @@ async function loadChapter(book, chapter, version = null, saveProgress = true) {
     if (chapterVerseCountEl) chapterVerseCountEl.textContent = "";
 
     const meta = translationsById[translationId];
-    const isRtl = meta && meta.textDirection === "rtl";
+    const isRtl = meta && meta.scriptDirection === "rtl";
     if (versesContainer) {
         versesContainer.setAttribute("dir", isRtl ? "rtl" : "ltr");
-        versesContainer.innerHTML = '<p class="empty-state">Loading scripture...</p>';
+        versesContainer.innerHTML = '<p class="empty-state">Loading scripture from API.Bible...</p>';
     }
 
-    // 1. Primary: Free Use Worldwide Bible API (1,500+ translations, 1,100+ languages + section headings)
     try {
-        const response = await fetch(`${HELLOAO_API}/${encodeURIComponent(translationId)}/${bookCode}/${chapterNum}.json`);
+        const response = await fetch(
+            `${API_BASE_URL}/api/bibles/${encodeURIComponent(translationId)}/chapters/${encodeURIComponent(chapterId)}`
+        );
         if (!response.ok) {
-            throw new Error(`HelloAO HTTP error: ${response.status}`);
+            const errData = await response.json().catch(() => ({}));
+            throw new Error(errData.detail || `HTTP error: ${response.status}`);
         }
         const data = await response.json();
-        const blocks = (data.chapter && data.chapter.content) || [];
+        const blocks = parseApiBibleHtml(data.content || "");
         let verseCount = 0;
         let firstVerseText = "";
         let firstHeading = "";
@@ -581,103 +632,48 @@ async function loadChapter(book, chapter, version = null, saveProgress = true) {
             versesContainer.innerHTML = "";
             blocks.forEach(block => {
                 if (block.type === "heading") {
-                    const headingText = extractHelloaoText(block.content);
-                    if (headingText) {
-                        if (!firstHeading) firstHeading = headingText;
-                        const h3 = document.createElement("h3");
-                        h3.className = "scripture-section-heading";
-                        h3.textContent = headingText;
-                        versesContainer.appendChild(h3);
-                    }
+                    if (!firstHeading) firstHeading = block.text;
+                    const h3 = document.createElement("h3");
+                    h3.className = "scripture-section-heading";
+                    h3.textContent = block.text;
+                    versesContainer.appendChild(h3);
                 } else if (block.type === "verse") {
-                    const text = extractHelloaoText(block.content);
-                    if (!text) return;
                     verseCount++;
-                    if (!firstVerseText) firstVerseText = text;
+                    if (!firstVerseText) firstVerseText = block.text;
 
                     const p = document.createElement("p");
                     p.className = "verse";
                     p.dataset.verse = String(block.number);
-                    p.dataset.text = text;
+                    p.dataset.text = block.text;
 
                     const sup = document.createElement("sup");
                     sup.textContent = String(block.number);
                     p.appendChild(sup);
-                    p.appendChild(document.createTextNode(` ${text}`));
+                    p.appendChild(document.createTextNode(` ${block.text}`));
                     versesContainer.appendChild(p);
                 }
             });
             applyChapterHighlights(targetBook, chapterNum);
         }
 
-        if (verseCount === 0) {
-            throw new Error("Empty chapter response from HelloAO");
+        if (data.reference && chapterTitleEl) {
+            chapterTitleEl.textContent = data.reference;
         }
-
-        if (!switchedNotice && firstHeading && chapterSubtitleEl && !CHAPTER_HEADINGS[`${targetBook} ${chapterNum}`]) {
+        if (!switchedNotice && firstHeading && chapterSubtitleEl) {
             chapterSubtitleEl.textContent = firstHeading;
         }
         if (chapterVerseCountEl) {
-            chapterVerseCountEl.textContent = `${verseCount} ${verseCount === 1 ? "verse" : "verses"}`;
+            const count = verseCount || data.verseCount || 0;
+            chapterVerseCountEl.textContent = `${count} ${count === 1 ? "verse" : "verses"}`;
         }
         if (saveProgress) {
             saveLastReading(targetBook, chapterNum, translationId, firstVerseText);
         }
-        return;
-    } catch (helloaoErr) {
-        console.warn("HelloAO fetch failed:", helloaoErr);
-    }
-
-    // 2. Fallback: only fall back to bible-api.com for English translations (never silently replace non-English!)
-    const isEnglish = !meta || meta.language === "eng";
-    if (isEnglish) {
-        try {
-            const fallbackVersion = ["web", "kjv", "bbe"].includes(translationId.toLowerCase())
-                ? translationId.toLowerCase()
-                : "web";
-            const query = encodeURIComponent(`${targetBook} ${chapterNum}`);
-            const response = await fetch(`https://bible-api.com/${query}?translation=${fallbackVersion}`);
-            if (!response.ok) {
-                throw new Error(`HTTP error: ${response.status}`);
-            }
-            const data = await response.json();
-            const verses = data.verses || [];
-            if (chapterVerseCountEl) {
-                chapterVerseCountEl.textContent = `${verses.length} ${verses.length === 1 ? "verse" : "verses"}`;
-            }
-            if (chapterTransEl) {
-                chapterTransEl.textContent = fallbackVersion.toUpperCase();
-            }
-            if (versesContainer) {
-                versesContainer.setAttribute("dir", "ltr");
-                versesContainer.innerHTML = "";
-                verses.forEach(v => {
-                    const p = document.createElement("p");
-                    p.className = "verse";
-                    p.dataset.verse = String(v.verse);
-                    p.dataset.text = v.text.trim();
-
-                    const sup = document.createElement("sup");
-                    sup.textContent = String(v.verse);
-                    p.appendChild(sup);
-                    p.appendChild(document.createTextNode(` ${v.text.trim()}`));
-                    versesContainer.appendChild(p);
-                });
-                applyChapterHighlights(targetBook, chapterNum);
-            }
-
-            const firstVerseText = verses[0] ? verses[0].text.trim() : "";
-            if (saveProgress) {
-                saveLastReading(targetBook, chapterNum, translationId, firstVerseText);
-            }
-            return;
-        } catch (error) {
-            console.error("Failed to load chapter from fallback Bible API:", error);
+    } catch (error) {
+        console.error("Failed to load chapter from API.Bible:", error);
+        if (versesContainer) {
+            versesContainer.innerHTML = `<p class="empty-state">Could not load ${displayBookName} ${chapterNum}: ${error.message}</p>`;
         }
-    }
-
-    if (versesContainer) {
-        versesContainer.innerHTML = `<p class="empty-state">Could not load ${displayBookName} ${chapterNum} in ${badgeLabel}. Try selecting another version marked [Full].</p>`;
     }
 }
 
@@ -1272,101 +1268,117 @@ function normalizeBookName(apiBookName) {
 
 async function searchScripture(queryText) {
     if (!discoverResultsEl || !queryText.trim()) return;
-    const apiVersion = ["web", "kjv", "bbe"].includes(currentTranslationId.toLowerCase())
-        ? currentTranslationId.toLowerCase()
-        : "web";
-    discoverResultsEl.innerHTML = '<p class="empty-state">Searching scripture...</p>';
+    if (!currentTranslationId) {
+        discoverResultsEl.innerHTML = '<p class="empty-state">Please wait for your Kifuliiru, Swahili, or French Bible version to load first (check API_BIBLE_KEY in bible-app/.env).</p>';
+        return;
+    }
+
+    discoverResultsEl.innerHTML = '<p class="empty-state">Searching scripture via API.Bible...</p>';
 
     try {
-        const encoded = encodeURIComponent(queryText.trim());
-        const response = await fetch(`https://bible-api.com/${encoded}?translation=${apiVersion}`);
+        const response = await fetch(
+            `${API_BASE_URL}/api/bibles/${encodeURIComponent(currentTranslationId)}/search?query=${encodeURIComponent(queryText.trim())}`
+        );
         if (!response.ok) {
-            throw new Error(`HTTP error: ${response.status}`);
+            const errData = await response.json().catch(() => ({}));
+            throw new Error(errData.detail || `HTTP error: ${response.status}`);
         }
         const data = await response.json();
         const verses = data.verses || [];
-        if (verses.length === 0) {
-            discoverResultsEl.innerHTML = '<p class="empty-state">No passage found. Try a reference like "John 3:16" or "Psalm 23".</p>';
+        const passages = data.passages || [];
+        const items = verses.length > 0 ? verses : passages;
+
+        if (items.length === 0) {
+            discoverResultsEl.innerHTML = '<p class="empty-state">No matching verses found in the active translation. Try another keyword or reference.</p>';
             return;
         }
 
-        const firstVerse = verses[0];
-        const bookName = normalizeBookName(firstVerse.book_name);
-        const chapterNum = Number(firstVerse.chapter) || 1;
-        const verseNum = Number(firstVerse.verse) || 1;
-        const combinedText = verses.map(v => v.text.trim()).join(" ");
-
+        const badgeLabel = getVersionBadgeLabel(currentTranslationId);
         discoverResultsEl.innerHTML = "";
-        const card = document.createElement("div");
-        card.className = "discover-card";
 
-        const top = document.createElement("div");
-        top.className = "discover-card-top";
+        items.forEach(item => {
+            const rawBookCode = item.bookId || (item.chapterId ? item.chapterId.split(".")[0] : "JHN");
+            const bookName = USFM_TO_CANONICAL[rawBookCode] || rawBookCode;
+            const chapterNum = item.chapterId ? Number(item.chapterId.split(".")[1]) || 1 : 1;
+            const verseNum = item.id && item.id.split(".").length >= 3 ? Number(item.id.split(".")[2]) || 1 : 1;
 
-        const title = document.createElement("h3");
-        title.textContent = data.reference || queryText;
+            let cleanText = item.text || "";
+            if (!cleanText && item.content) {
+                const parsed = new DOMParser().parseFromString(item.content, "text/html");
+                cleanText = (parsed.body.textContent || "").replace(/\s+/g, " ").trim();
+            }
 
-        const pill = document.createElement("span");
-        pill.className = "version-pill";
-        pill.textContent = (data.translation_id || apiVersion).toUpperCase();
+            const card = document.createElement("div");
+            card.className = "discover-card";
 
-        top.appendChild(title);
-        top.appendChild(pill);
+            const top = document.createElement("div");
+            top.className = "discover-card-top";
 
-        const body = document.createElement("p");
-        body.className = "discover-passage-text";
-        body.textContent = combinedText;
+            const title = document.createElement("h3");
+            title.textContent = item.reference || queryText;
 
-        const actions = document.createElement("div");
-        actions.className = "discover-card-actions";
+            const pill = document.createElement("span");
+            pill.className = "version-pill";
+            pill.textContent = badgeLabel;
 
-        const openBtn = document.createElement("button");
-        openBtn.type = "button";
-        openBtn.className = "lesson-btn";
-        openBtn.innerHTML = '<i class="ri-book-open-line"></i> Read Full Chapter';
-        openBtn.addEventListener("click", () => {
-            openPassageInReader(bookName, chapterNum);
-        });
+            top.appendChild(title);
+            top.appendChild(pill);
 
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "secondary-pill-btn";
-        saveBtn.innerHTML = '<i class="ri-bookmark-line"></i> Bookmark';
-        saveBtn.addEventListener("click", async () => {
-            await saveStudyItem({
-                item_type: "bookmark",
-                reference: data.reference || `${bookName} ${chapterNum}:${verseNum}`,
-                book: bookName,
-                chapter: chapterNum,
-                verse: verseNum,
-                text: combinedText
+            const body = document.createElement("p");
+            body.className = "discover-passage-text";
+            body.textContent = cleanText;
+
+            const actions = document.createElement("div");
+            actions.className = "discover-card-actions";
+
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "lesson-btn";
+            openBtn.innerHTML = '<i class="ri-book-open-line"></i> Read Full Chapter';
+            openBtn.addEventListener("click", () => {
+                openPassageInReader(bookName, chapterNum);
             });
-            saveBtn.innerHTML = '<i class="ri-bookmark-fill"></i> Saved!';
+
+            const saveBtn = document.createElement("button");
+            saveBtn.type = "button";
+            saveBtn.className = "secondary-pill-btn";
+            saveBtn.innerHTML = '<i class="ri-bookmark-line"></i> Bookmark';
+            saveBtn.addEventListener("click", async () => {
+                await saveStudyItem({
+                    item_type: "bookmark",
+                    reference: item.reference || `${bookName} ${chapterNum}:${verseNum}`,
+                    book: bookName,
+                    chapter: chapterNum,
+                    verse: verseNum,
+                    text: cleanText
+                });
+                saveBtn.innerHTML = '<i class="ri-bookmark-fill"></i> Saved!';
+            });
+
+            const copyBtn = document.createElement("button");
+            copyBtn.type = "button";
+            copyBtn.className = "secondary-pill-btn";
+            copyBtn.innerHTML = '<i class="ri-file-copy-line"></i> Copy';
+            copyBtn.addEventListener("click", async () => {
+                await navigator.clipboard.writeText(`"${cleanText}" — ${item.reference || queryText}`);
+                copyBtn.innerHTML = '<i class="ri-check-line"></i> Copied!';
+                setTimeout(() => {
+                    copyBtn.innerHTML = '<i class="ri-file-copy-line"></i> Copy';
+                }, 1200);
+            });
+
+            actions.appendChild(openBtn);
+            actions.appendChild(saveBtn);
+            actions.appendChild(copyBtn);
+
+            card.appendChild(top);
+            card.appendChild(body);
+            card.appendChild(actions);
+            discoverResultsEl.appendChild(card);
         });
-
-        const copyBtn = document.createElement("button");
-        copyBtn.type = "button";
-        copyBtn.className = "secondary-pill-btn";
-        copyBtn.innerHTML = '<i class="ri-file-copy-line"></i> Copy';
-        copyBtn.addEventListener("click", async () => {
-            await navigator.clipboard.writeText(`"${combinedText}" — ${data.reference}`);
-            copyBtn.innerHTML = '<i class="ri-check-line"></i> Copied!';
-            setTimeout(() => {
-                copyBtn.innerHTML = '<i class="ri-file-copy-line"></i> Copy';
-            }, 1200);
-        });
-
-        actions.appendChild(openBtn);
-        actions.appendChild(saveBtn);
-        actions.appendChild(copyBtn);
-
-        card.appendChild(top);
-        card.appendChild(body);
-        card.appendChild(actions);
-        discoverResultsEl.appendChild(card);
     } catch (error) {
         console.error("Discover search failed:", error);
-        discoverResultsEl.innerHTML = '<p class="empty-state">Could not find that passage. Try a reference like "John 3:16", "Psalm 23", or "Romans 8:28".</p>';
+        discoverResultsEl.innerHTML = `<p class="empty-state">Search error: ${error.message}</p>`;
     }
 }
 
@@ -1527,7 +1539,8 @@ updateGreetingAndStreak();
 renderVerseOfTheDay();
 renderContinueReading();
 const initialReading = getLastReading();
-loadWorldwideTranslations().then(() => {
+loadApiBibleCatalog().then((loaded) => {
+    if (!loaded || !currentTranslationId) return;
     const startVersion = translationsById[initialReading.version]
         ? initialReading.version
         : currentTranslationId;
