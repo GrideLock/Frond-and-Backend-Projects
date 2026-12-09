@@ -49,8 +49,16 @@ def load_database_url() -> str:
 
 DATABASE_URL = load_database_url()
 is_local_db = any(host in DATABASE_URL for host in ("localhost", "127.0.0.1"))
-connect_args = {} if is_local_db else {"sslmode": "require"}
-engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=connect_args)
+connect_args: dict = {} if is_local_db else {"sslmode": "require"}
+if "pooler.supabase.com" in DATABASE_URL:
+    connect_args["prepare_threshold"] = None
+
+engine = create_engine(
+    DATABASE_URL,
+    pool_pre_ping=True,
+    pool_recycle=300,
+    connect_args=connect_args,
+)
 
 
 # ========== POSTGRESQL MODELS ==========
