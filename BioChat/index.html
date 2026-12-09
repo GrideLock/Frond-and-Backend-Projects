@@ -89,13 +89,14 @@
                 <div class="avatar small" id="current-user-avatar">U</div>
                 <div class="user-meta">
                     <span id="current-username" class="user-name">Guest</span>
+                    <span id="current-user-phone" class="user-phone hidden"></span>
                     <span id="user-network-status" class="user-status online">
                         <i class="ri-checkbox-blank-circle-fill"></i> Online
                     </span>
                 </div>
             </div>
-            <button type="button" id="change-user-btn" class="icon-btn" title="Change Username" aria-label="Change username">
-                <i class="ri-user-settings-line"></i>
+            <button type="button" id="logout-btn" class="icon-btn" title="Log Out" aria-label="Log out">
+                <i class="ri-logout-box-r-line"></i>
             </button>
         </footer>
     </aside>
@@ -179,18 +180,86 @@
     </main>
 </div>
 
-<!-- 3. Username / Join Modal -->
+<!-- 3. Phone Login / Registration Modal -->
 <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
     <div class="modal-card">
         <div class="modal-brand">
             <i class="ri-chat-smile-3-fill"></i>
-            <h2 id="auth-modal-title">Join BioChat</h2>
+            <h2 id="auth-modal-title">Welcome to BioChat</h2>
         </div>
-        <p class="modal-subtitle">Choose a display name to start chatting online or offline.</p>
+        <p id="auth-modal-subtitle" class="modal-subtitle">Log in with your phone number and password.</p>
+
+        <div class="auth-tabs" role="tablist">
+            <button type="button" class="auth-tab active" data-auth-mode="login" role="tab" aria-selected="true">Log In</button>
+            <button type="button" class="auth-tab" data-auth-mode="register" role="tab" aria-selected="false">Register</button>
+        </div>
+
+        <div id="auth-error" class="auth-error hidden" role="alert"></div>
+
         <form id="auth-form">
-            <input type="text" id="username-input" placeholder="Enter your name (e.g. Emmanuel)" maxlength="24" required>
-            <button type="submit" class="primary-btn">Start Chatting</button>
+            <div id="display-name-group" class="auth-field hidden">
+                <div class="input-with-icon">
+                    <i class="ri-user-3-line"></i>
+                    <input
+                        type="text"
+                        id="username-input"
+                        placeholder="Display name (e.g. Emmanuel)"
+                        maxlength="24"
+                        autocomplete="name"
+                    >
+                </div>
+            </div>
+
+            <div class="auth-field">
+                <div class="input-with-icon">
+                    <i class="ri-phone-line"></i>
+                    <input
+                        type="tel"
+                        id="phone-input"
+                        placeholder="Phone number (e.g. +234 801 234 5678)"
+                        autocomplete="tel"
+                        required
+                    >
+                </div>
+            </div>
+
+            <div class="auth-field">
+                <div class="input-with-icon">
+                    <i class="ri-lock-password-line"></i>
+                    <input
+                        type="password"
+                        id="password-input"
+                        placeholder="Password (min. 6 characters)"
+                        autocomplete="current-password"
+                        minlength="6"
+                        required
+                    >
+                    <button type="button" id="toggle-password-btn" class="input-toggle-btn" aria-label="Show password">
+                        <i class="ri-eye-line"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div id="confirm-password-group" class="auth-field hidden">
+                <div class="input-with-icon">
+                    <i class="ri-shield-keyhole-line"></i>
+                    <input
+                        type="password"
+                        id="confirm-password-input"
+                        placeholder="Confirm password"
+                        autocomplete="new-password"
+                        minlength="6"
+                    >
+                </div>
+            </div>
+
+            <button type="submit" id="auth-submit-btn" class="primary-btn">Log In</button>
         </form>
+
+        <p class="auth-switch-text">
+            <span id="auth-switch-label">New to BioChat?</span>
+            <button type="button" id="auth-switch-btn" class="link-btn">Create an account</button>
+        </p>
     </div>
 </div>
 

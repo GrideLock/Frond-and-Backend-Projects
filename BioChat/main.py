@@ -1,10 +1,14 @@
+import hashlib
+import hmac
 import json
 import os
+import re
+import secrets
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlmodel import Field, Session, SQLModel, create_engine, select
@@ -47,6 +51,49 @@ engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=connect_ar
 
 
 # ========== POSTGRESQL MODELS ==========
+
+
+class User(SQLModel, table=True):
+    __tablename__ = "users"
+
+    id: int | None = Field(default=None, primary_key=True)
+    phone: str = Field(index=True, unique=True)
+    display_name: str
+    password_hash: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class UserSession(SQLModel, table=True):
+    __tablename__ = "user_sessions"
+
+    id: int | None = Field(default=None, primary_key=True)
+    token_hash: str = Field(index=True, unique=True)
+    user_id: int = Field(foreign_key="users.id", index=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expires_at: datetime
+
+
+class RegisterRequest(SQLModel):
+    phone: str
+    display_name: str
+    password: str
+
+
+class LoginRequest(SQLModel):
+    phone: str
+    password: str
+
+
+class UserPublic(SQLModel):
+    id: int
+    phone: str
+    display_name: str
+    created_at: datetime
+
+
+class AuthResponse(SQLModel):
+    token: str
+    user: UserPublic
 
 
 class ChatRoomCreate(SQLModel):
@@ -147,6 +194,197 @@ def get_session():
         yield session
 
 
+# ========== PHONE AUTH HELPERS ==========
+
+PHONE_PATTERN = re.compile(r"^\+?\d{7,15}$")
+SESSION_TTL_DAYS = 30
+
+
+def normalize_phone(raw_phone: str) -> str:
+    cleaned = re.sub(r"[\s\-().]+", "", raw_phone.strip())
+    if cleaned.startswith("00"):
+        cleaned = "+" + cleaned[2:]
+    if not PHONE_PATTERN.match(cleaned):
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a valid phone number (7 to 15 digits, optional leading +).",
+        )
+    return cleaned
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    derived = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=2**14,
+        r=8,
+        p=1,
+        dklen=32,
+    )
+    return f"scrypt${salt.hex()}${derived.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        scheme, salt_hex, hash_hex = stored_hash.split("$", 2)
+        if scheme != "scrypt":
+            return False
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(hash_hex)
+    except ValueError:
+        return False
+
+    derived = hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=2**14,
+        r=8,
+        p=1,
+        dklen=32,
+    )
+    return hmac.compare_digest(derived, expected)
+
+
+def hash_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def extract_bearer_token(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    token = parts[1].strip()
+    return token or None
+
+
+def create_user_session(session: Session, user_id: int) -> str:
+    raw_token = secrets.token_urlsafe(32)
+    expires_at = datetime.now(timezone.utc) + timedelta(days=SESSION_TTL_DAYS)
+    user_session = UserSession(
+        token_hash=hash_token(raw_token),
+        user_id=user_id,
+        expires_at=expires_at,
+    )
+    session.add(user_session)
+    session.commit()
+    return raw_token
+
+
+def _is_expired(expires_at: datetime) -> bool:
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return expires_at <= datetime.now(timezone.utc)
+
+
+def get_optional_current_user(
+    authorization: str | None = Header(default=None),
+    session: Session = Depends(get_session),
+) -> User | None:
+    raw_token = extract_bearer_token(authorization)
+    if not raw_token:
+        return None
+
+    user_session = session.exec(
+        select(UserSession).where(UserSession.token_hash == hash_token(raw_token))
+    ).first()
+    if not user_session:
+        return None
+
+    if _is_expired(user_session.expires_at):
+        session.delete(user_session)
+        session.commit()
+        return None
+
+    return session.get(User, user_session.user_id)
+
+
+def get_current_user(
+    user: User | None = Depends(get_optional_current_user),
+) -> User:
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid or expired session. Please log in again.")
+    return user
+
+
+def to_public_user(user: User) -> UserPublic:
+    return UserPublic(
+        id=user.id or 0,
+        phone=user.phone,
+        display_name=user.display_name,
+        created_at=user.created_at,
+    )
+
+
+# ========== PHONE AUTHENTICATION ENDPOINTS ==========
+
+
+@app.post("/auth/register", response_model=AuthResponse, status_code=201)
+def register_user(payload: RegisterRequest, session: Session = Depends(get_session)):
+    phone = normalize_phone(payload.phone)
+    display_name = payload.display_name.strip()
+    password = payload.password
+
+    if not display_name or len(display_name) > 24:
+        raise HTTPException(status_code=400, detail="Display name must be between 1 and 24 characters.")
+    if len(password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+
+    existing = session.exec(select(User).where(User.phone == phone)).first()
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail="This phone number is already registered. Please log in instead.",
+        )
+
+    user = User(
+        phone=phone,
+        display_name=display_name,
+        password_hash=hash_password(password),
+    )
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+
+    token = create_user_session(session, user.id)
+    return AuthResponse(token=token, user=to_public_user(user))
+
+
+@app.post("/auth/login", response_model=AuthResponse)
+def login_user(payload: LoginRequest, session: Session = Depends(get_session)):
+    phone = normalize_phone(payload.phone)
+    user = session.exec(select(User).where(User.phone == phone)).first()
+
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid phone number or password.")
+
+    token = create_user_session(session, user.id)
+    return AuthResponse(token=token, user=to_public_user(user))
+
+
+@app.get("/auth/me", response_model=UserPublic)
+def get_me(current_user: User = Depends(get_current_user)):
+    return to_public_user(current_user)
+
+
+@app.post("/auth/logout")
+def logout_user(
+    authorization: str | None = Header(default=None),
+    session: Session = Depends(get_session),
+):
+    raw_token = extract_bearer_token(authorization)
+    if raw_token:
+        user_session = session.exec(
+            select(UserSession).where(UserSession.token_hash == hash_token(raw_token))
+        ).first()
+        if user_session:
+            session.delete(user_session)
+            session.commit()
+    return {"status": "logged_out"}
+
+
 # ========== HEALTH & ROOM ENDPOINTS ==========
 
 
@@ -202,8 +440,9 @@ async def create_room_message(
     room_slug: str,
     payload: ChatMessageCreate,
     session: Session = Depends(get_session),
+    current_user: User | None = Depends(get_optional_current_user),
 ):
-    sender = payload.sender.strip()
+    sender = current_user.display_name if current_user else payload.sender.strip()
     content = payload.content.strip()
     if not sender or not content:
         raise HTTPException(status_code=400, detail="Sender and content are required")

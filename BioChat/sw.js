@@ -1,4 +1,4 @@
-const CACHE_NAME = "biochat-shell-v1";
+const CACHE_NAME = "biochat-shell-v2";
 const APP_SHELL_FILES = [
     "./",
     "./index.html",
@@ -35,6 +35,7 @@ self.addEventListener("fetch", (event) => {
     // Never cache live API or WebSocket endpoints — let script.js handle offline queue & cache
     if (
         url.pathname.startsWith("/rooms") ||
+        url.pathname.startsWith("/auth") ||
         url.pathname.startsWith("/ws") ||
         url.pathname.startsWith("/health")
     ) {

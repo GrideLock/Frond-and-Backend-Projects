@@ -26,8 +26,9 @@ const chatListEl = document.getElementById("chat-list");
 
 const currentUserAvatarEl = document.getElementById("current-user-avatar");
 const currentUsernameEl = document.getElementById("current-username");
+const currentUserPhoneEl = document.getElementById("current-user-phone");
 const userNetworkStatusEl = document.getElementById("user-network-status");
-const changeUserBtn = document.getElementById("change-user-btn");
+const logoutBtn = document.getElementById("logout-btn");
 
 const mobileBackBtn = document.getElementById("mobile-back-btn");
 const activeRoomAvatarEl = document.getElementById("active-room-avatar");
@@ -45,14 +46,28 @@ const messageInput = document.getElementById("message-input");
 const emojiBtn = document.getElementById("emoji-btn");
 
 const authModal = document.getElementById("auth-modal");
+const authModalTitle = document.getElementById("auth-modal-title");
+const authModalSubtitle = document.getElementById("auth-modal-subtitle");
+const authTabs = document.querySelectorAll(".auth-tab");
+const authErrorEl = document.getElementById("auth-error");
 const authForm = document.getElementById("auth-form");
+const displayNameGroup = document.getElementById("display-name-group");
 const usernameInput = document.getElementById("username-input");
+const phoneInput = document.getElementById("phone-input");
+const passwordInput = document.getElementById("password-input");
+const togglePasswordBtn = document.getElementById("toggle-password-btn");
+const confirmPasswordGroup = document.getElementById("confirm-password-group");
+const confirmPasswordInput = document.getElementById("confirm-password-input");
+const authSubmitBtn = document.getElementById("auth-submit-btn");
+const authSwitchLabel = document.getElementById("auth-switch-label");
+const authSwitchBtn = document.getElementById("auth-switch-btn");
 
 /* ========== 3. APP STATE & LOCAL CACHE KEYS ========== */
 
 const STORAGE_KEYS = {
     theme: "biochat_theme",
-    username: "biochat_username",
+    authToken: "biochat_auth_token",
+    authUser: "biochat_auth_user",
     rooms: "biochat_rooms",
     messagesPrefix: "biochat_messages_",
     pendingQueue: "biochat_pending_queue"
@@ -65,7 +80,10 @@ const DEFAULT_ROOMS = [
 
 const QUICK_EMOJIS = ["😊", "👍", "🔥", "🚀", "🙌", "❤️", "😂", "💡"];
 
-let currentUser = localStorage.getItem(STORAGE_KEYS.username) || "";
+let authToken = localStorage.getItem(STORAGE_KEYS.authToken) || "";
+let authUser = loadStoredJson(STORAGE_KEYS.authUser, null);
+let currentUser = authUser && authUser.display_name ? authUser.display_name : "";
+let authMode = "login";
 let rooms = loadStoredJson(STORAGE_KEYS.rooms, DEFAULT_ROOMS);
 let activeRoomSlug = rooms[0] ? rooms[0].slug : "general";
 let activeFilter = "all";
@@ -133,44 +151,265 @@ if (themeToggleBtn) {
 
 applyTheme(localStorage.getItem(STORAGE_KEYS.theme) || "light");
 
-/* ========== 5. USER PROFILE & JOIN MODAL ========== */
+/* ========== 5. PHONE LOGIN & REGISTRATION ========== */
+
+function getAuthHeaders(extraHeaders = {}) {
+    const headers = { ...extraHeaders };
+    if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+    }
+    return headers;
+}
+
+function showAuthError(message) {
+    if (!authErrorEl) return;
+    authErrorEl.textContent = message;
+    authErrorEl.classList.remove("hidden");
+}
+
+function clearAuthError() {
+    if (!authErrorEl) return;
+    authErrorEl.textContent = "";
+    authErrorEl.classList.add("hidden");
+}
 
 function updateUserUI() {
     const displayName = currentUser || "Guest";
     if (currentUsernameEl) currentUsernameEl.textContent = displayName;
     if (currentUserAvatarEl) currentUserAvatarEl.textContent = displayName.charAt(0).toUpperCase();
+    if (currentUserPhoneEl) {
+        if (authUser && authUser.phone) {
+            currentUserPhoneEl.textContent = authUser.phone;
+            currentUserPhoneEl.classList.remove("hidden");
+        } else {
+            currentUserPhoneEl.textContent = "";
+            currentUserPhoneEl.classList.add("hidden");
+        }
+    }
 }
 
-function openAuthModal() {
-    if (!authModal) return;
-    authModal.classList.remove("hidden");
-    if (usernameInput) {
-        usernameInput.value = currentUser;
-        usernameInput.focus();
+function setAuthMode(mode) {
+    authMode = mode === "register" ? "register" : "login";
+    const isRegister = authMode === "register";
+
+    authTabs.forEach(tab => {
+        const active = tab.dataset.authMode === authMode;
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", active ? "true" : "false");
+    });
+
+    if (displayNameGroup) displayNameGroup.classList.toggle("hidden", !isRegister);
+    if (confirmPasswordGroup) confirmPasswordGroup.classList.toggle("hidden", !isRegister);
+
+    if (usernameInput) usernameInput.required = isRegister;
+    if (confirmPasswordInput) confirmPasswordInput.required = isRegister;
+    if (passwordInput) {
+        passwordInput.autocomplete = isRegister ? "new-password" : "current-password";
+        passwordInput.placeholder = isRegister ? "Create a password (min. 6 characters)" : "Enter your password";
     }
+
+    if (authModalTitle) {
+        authModalTitle.textContent = isRegister ? "Create BioChat Account" : "Welcome to BioChat";
+    }
+    if (authModalSubtitle) {
+        authModalSubtitle.textContent = isRegister
+            ? "Register with your phone number and a password."
+            : "Log in with your phone number and password.";
+    }
+    if (authSubmitBtn) {
+        authSubmitBtn.textContent = isRegister ? "Create Account" : "Log In";
+    }
+    if (authSwitchLabel) {
+        authSwitchLabel.textContent = isRegister ? "Already have an account?" : "New to BioChat?";
+    }
+    if (authSwitchBtn) {
+        authSwitchBtn.textContent = isRegister ? "Log in" : "Create an account";
+    }
+
+    clearAuthError();
+}
+
+function openAuthModal(mode = "login", errorMessage = "") {
+    if (!authModal) return;
+    setAuthMode(mode);
+    if (errorMessage) showAuthError(errorMessage);
+    authModal.classList.remove("hidden");
+    const targetInput = mode === "register" ? usernameInput : phoneInput;
+    if (targetInput) targetInput.focus();
 }
 
 function closeAuthModal() {
     if (authModal) authModal.classList.add("hidden");
+    if (passwordInput) passwordInput.value = "";
+    if (confirmPasswordInput) confirmPasswordInput.value = "";
+    clearAuthError();
 }
 
-if (authForm) {
-    authForm.addEventListener("submit", (e) => {
-        e.preventDefault();
-        const name = usernameInput ? usernameInput.value.trim() : "";
-        if (!name) return;
+function saveAuthSession(token, user) {
+    authToken = token;
+    authUser = user;
+    currentUser = user.display_name;
+    localStorage.setItem(STORAGE_KEYS.authToken, authToken);
+    saveStoredJson(STORAGE_KEYS.authUser, authUser);
+    updateUserUI();
+}
 
-        currentUser = name;
-        localStorage.setItem(STORAGE_KEYS.username, currentUser);
-        updateUserUI();
-        closeAuthModal();
-        renderMessages(activeRoomSlug);
-        connectWebSocket(activeRoomSlug);
+function clearAuthSession() {
+    authToken = "";
+    authUser = null;
+    currentUser = "";
+    localStorage.removeItem(STORAGE_KEYS.authToken);
+    localStorage.removeItem(STORAGE_KEYS.authUser);
+
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+    if (activeSocket) {
+        activeSocket.onclose = null;
+        activeSocket.close();
+        activeSocket = null;
+    }
+
+    updateUserUI();
+}
+
+async function verifyStoredSession() {
+    if (!authToken || !navigator.onLine) return;
+    try {
+        const response = await fetch(`${API_BASE_URL}/auth/me`, {
+            headers: getAuthHeaders()
+        });
+        if (response.ok) {
+            const freshUser = await response.json();
+            saveAuthSession(authToken, freshUser);
+        } else if (response.status === 401) {
+            clearAuthSession();
+            openAuthModal("login", "Your session expired. Please log in again.");
+        }
+    } catch (err) {
+        // Offline or server unavailable — keep cached session until reconnected
+    }
+}
+
+async function handleLogout() {
+    if (authToken && navigator.onLine) {
+        try {
+            await fetch(`${API_BASE_URL}/auth/logout`, {
+                method: "POST",
+                headers: getAuthHeaders()
+            });
+        } catch (err) {
+            // Proceed with local logout even if offline
+        }
+    }
+    clearAuthSession();
+    renderMessages(activeRoomSlug);
+    openAuthModal("login");
+}
+
+authTabs.forEach(tab => {
+    tab.addEventListener("click", () => {
+        setAuthMode(tab.dataset.authMode || "login");
+    });
+});
+
+if (authSwitchBtn) {
+    authSwitchBtn.addEventListener("click", () => {
+        setAuthMode(authMode === "register" ? "login" : "register");
     });
 }
 
-if (changeUserBtn) {
-    changeUserBtn.addEventListener("click", openAuthModal);
+if (togglePasswordBtn && passwordInput) {
+    togglePasswordBtn.addEventListener("click", () => {
+        const reveal = passwordInput.type === "password";
+        passwordInput.type = reveal ? "text" : "password";
+        if (confirmPasswordInput) {
+            confirmPasswordInput.type = reveal ? "text" : "password";
+        }
+        togglePasswordBtn.innerHTML = reveal
+            ? '<i class="ri-eye-off-line"></i>'
+            : '<i class="ri-eye-line"></i>';
+        togglePasswordBtn.setAttribute("aria-label", reveal ? "Hide password" : "Show password");
+    });
+}
+
+if (authForm) {
+    authForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        clearAuthError();
+
+        const isRegister = authMode === "register";
+        const phone = phoneInput ? phoneInput.value.trim() : "";
+        const password = passwordInput ? passwordInput.value : "";
+        const displayName = usernameInput ? usernameInput.value.trim() : "";
+        const confirmPassword = confirmPasswordInput ? confirmPasswordInput.value : "";
+
+        const cleanedPhone = phone.replace(/[\s\-().]+/g, "");
+        if (!/^\+?\d{7,15}$/.test(cleanedPhone)) {
+            showAuthError("Please enter a valid phone number (7 to 15 digits, optional leading +).");
+            return;
+        }
+
+        if (password.length < 6) {
+            showAuthError("Password must be at least 6 characters long.");
+            return;
+        }
+
+        if (isRegister) {
+            if (!displayName) {
+                showAuthError("Please enter your display name.");
+                return;
+            }
+            if (password !== confirmPassword) {
+                showAuthError("Passwords do not match.");
+                return;
+            }
+        }
+
+        if (authSubmitBtn) {
+            authSubmitBtn.disabled = true;
+            authSubmitBtn.textContent = isRegister ? "Creating account..." : "Logging in...";
+        }
+
+        try {
+            const endpoint = isRegister ? "/auth/register" : "/auth/login";
+            const body = isRegister
+                ? { phone, display_name: displayName, password }
+                : { phone, password };
+
+            const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body)
+            });
+
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                showAuthError(data.detail || "Authentication failed. Please try again.");
+                return;
+            }
+
+            saveAuthSession(data.token, data.user);
+            closeAuthModal();
+            renderMessages(activeRoomSlug);
+            await fetchRoomsFromServer();
+            await fetchRoomMessages(activeRoomSlug);
+            await syncPendingQueue();
+            connectWebSocket(activeRoomSlug);
+        } catch (err) {
+            showAuthError("Could not reach the BioChat server. Make sure FastAPI is running and you are online.");
+        } finally {
+            if (authSubmitBtn) {
+                authSubmitBtn.disabled = false;
+                authSubmitBtn.textContent = isRegister ? "Create Account" : "Log In";
+            }
+        }
+    });
+}
+
+if (logoutBtn) {
+    logoutBtn.addEventListener("click", handleLogout);
 }
 
 /* ========== 6. NETWORK & OFFLINE QUEUE STATUS UI ========== */
@@ -542,7 +781,7 @@ async function fetchRoomMessages(roomSlug) {
 async function sendMessageToServer(msg) {
     const response = await fetch(`${API_BASE_URL}/rooms/${encodeURIComponent(msg.room_slug)}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
             sender: msg.sender,
             content: msg.content,
@@ -742,14 +981,16 @@ updatePendingBadge();
 renderRoomList();
 renderMessages(activeRoomSlug);
 
-if (!currentUser) {
-    openAuthModal();
+if (!currentUser || !authToken) {
+    openAuthModal("login");
 }
 
-fetchRoomsFromServer().then(() => {
-    fetchRoomMessages(activeRoomSlug);
-    syncPendingQueue();
-    if (currentUser) {
-        connectWebSocket(activeRoomSlug);
-    }
-});
+verifyStoredSession().then(() =>
+    fetchRoomsFromServer().then(() => {
+        fetchRoomMessages(activeRoomSlug);
+        syncPendingQueue();
+        if (currentUser && authToken) {
+            connectWebSocket(activeRoomSlug);
+        }
+    })
+);
