@@ -17,25 +17,27 @@ from sqlmodel import Field, Session, SQLModel, create_engine, or_, select
 BASE_DIR = Path(__file__).parent
 
 
-def load_database_url() -> str:
-    env_url = os.getenv("DATABASE_URL")
-    if env_url:
-        url = env_url.strip().strip('"').strip("'")
-    else:
-        env_file = BASE_DIR / ".env"
-        if not env_file.exists():
-            raise RuntimeError("DATABASE_URL not set and .env file not found in BioChat/")
-        url = ""
+def get_env_value(key: str, default: str = "") -> str:
+    env_val = os.getenv(key)
+    if env_val is not None:
+        return env_val.strip().strip('"').strip("'")
+
+    env_file = BASE_DIR / ".env"
+    if env_file.exists():
         for line in env_file.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
-            key, value = line.split("=", 1)
-            if key.strip() == "DATABASE_URL":
-                url = value.strip().strip('"').strip("'")
-                break
-        if not url:
-            raise RuntimeError("DATABASE_URL not found in BioChat/.env")
+            k, value = line.split("=", 1)
+            if k.strip() == key:
+                return value.strip().strip('"').strip("'")
+    return default
+
+
+def load_database_url() -> str:
+    url = get_env_value("DATABASE_URL")
+    if not url:
+        raise RuntimeError("DATABASE_URL not set and not found in BioChat/.env")
 
     if url.startswith("postgresql://"):
         url = url.replace("postgresql://", "postgresql+psycopg://", 1)
@@ -147,6 +149,53 @@ class CallLogCreate(SQLModel):
     duration_seconds: int = 0
 
 
+class CallLink(SQLModel, table=True):
+    __tablename__ = "call_links"
+
+    id: int | None = Field(default=None, primary_key=True)
+    code: str = Field(index=True, unique=True)
+    creator_user_id: int = Field(foreign_key="users.id", index=True)
+    creator_name: str
+    creator_phone: str
+    call_type: str = Field(default="audio")
+    low_data: bool = Field(default=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expires_at: datetime
+
+
+class CallLinkCreate(SQLModel):
+    call_type: str = "audio"
+    low_data: bool = True
+
+
+class CallLinkPublic(SQLModel):
+    code: str
+    creator_name: str
+    call_type: str
+    low_data: bool
+    share_path: str
+    expires_at: datetime
+    expired: bool = False
+
+
+class PushSubscriptionRecord(SQLModel, table=True):
+    __tablename__ = "push_subscriptions"
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="users.id", index=True)
+    phone: str = Field(index=True)
+    endpoint: str = Field(unique=True)
+    p256dh: str
+    auth: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class PushSubscribeRequest(SQLModel):
+    endpoint: str
+    p256dh: str
+    auth: str
+
+
 class ChatRoomCreate(SQLModel):
     slug: str
     name: str
@@ -230,6 +279,99 @@ class ConnectionManager:
 
 
 manager = ConnectionManager()
+
+
+class UserSignalManager:
+    """Global per-phone WebSocket registry so incoming calls ring from any screen."""
+
+    def __init__(self) -> None:
+        self.users: dict[str, list[WebSocket]] = {}
+
+    async def connect(self, phone: str, websocket: WebSocket) -> None:
+        await websocket.accept()
+        self.users.setdefault(phone, []).append(websocket)
+
+    def disconnect(self, phone: str, websocket: WebSocket) -> None:
+        if phone in self.users and websocket in self.users[phone]:
+            self.users[phone].remove(websocket)
+            if not self.users[phone]:
+                del self.users[phone]
+
+    def is_online(self, phone: str) -> bool:
+        return bool(self.users.get(phone))
+
+    async def send_to_phone(self, phone: str, payload: dict) -> bool:
+        sockets = list(self.users.get(phone, []))
+        if not sockets:
+            return False
+
+        message_text = json.dumps(payload, default=str)
+        delivered = False
+        dead: list[WebSocket] = []
+
+        for ws in sockets:
+            try:
+                await ws.send_text(message_text)
+                delivered = True
+            except Exception:
+                dead.append(ws)
+
+        for ws in dead:
+            self.disconnect(phone, ws)
+
+        return delivered
+
+
+user_signals = UserSignalManager()
+
+
+def send_web_push_to_phone(
+    session: Session,
+    phone: str,
+    title: str,
+    body: str,
+    url: str = "/",
+    tag: str = "biochat-call",
+) -> int:
+    """Send free VAPID Web Push notifications if VAPID keys & pywebpush are configured."""
+    private_key = get_env_value("VAPID_PRIVATE_KEY")
+    subject = get_env_value("VAPID_SUBJECT", "mailto:admin@biochat.local")
+    if not private_key:
+        return 0
+
+    try:
+        from pywebpush import WebPushException, webpush  # type: ignore
+    except ImportError:
+        return 0
+
+    subs = session.exec(
+        select(PushSubscriptionRecord).where(PushSubscriptionRecord.phone == phone)
+    ).all()
+    if not subs:
+        return 0
+
+    payload = json.dumps({"title": title, "body": body, "url": url, "tag": tag})
+    sent_count = 0
+    for sub in subs:
+        try:
+            webpush(
+                subscription_info={
+                    "endpoint": sub.endpoint,
+                    "keys": {"p256dh": sub.p256dh, "auth": sub.auth},
+                },
+                data=payload,
+                vapid_private_key=private_key,
+                vapid_claims={"sub": subject},
+            )
+            sent_count += 1
+        except WebPushException as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in (404, 410):
+                session.delete(sub)
+                session.commit()
+        except Exception:
+            pass
+    return sent_count
 
 
 def ensure_message_columns() -> None:
@@ -631,6 +773,142 @@ def create_call_log(
     return log
 
 
+# ========== RTC / TURN CONFIG, FREE CALL LINKS & WEB PUSH ==========
+
+
+@app.get("/rtc-config")
+def get_rtc_config():
+    ice_servers: list[dict] = [
+        {"urls": "stun:stun.l.google.com:19302"},
+        {"urls": "stun:stun1.l.google.com:19302"},
+        {"urls": "stun:stun.cloudflare.com:3478"},
+    ]
+    turn_urls_raw = get_env_value("TURN_URLS")
+    turn_username = get_env_value("TURN_USERNAME")
+    turn_credential = get_env_value("TURN_CREDENTIAL")
+    has_turn = False
+
+    if turn_urls_raw:
+        urls = [u.strip() for u in turn_urls_raw.split(",") if u.strip()]
+        if urls:
+            turn_entry: dict = {"urls": urls if len(urls) > 1 else urls[0]}
+            if turn_username:
+                turn_entry["username"] = turn_username
+            if turn_credential:
+                turn_entry["credential"] = turn_credential
+            ice_servers.append(turn_entry)
+            has_turn = True
+
+    return {"iceServers": ice_servers, "hasTurn": has_turn}
+
+
+@app.post("/call-links", response_model=CallLinkPublic, status_code=201)
+def create_call_link(
+    payload: CallLinkCreate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    call_type = payload.call_type if payload.call_type in ("audio", "video") else "audio"
+    code = f"call_{secrets.token_urlsafe(6).replace('-', '').replace('_', '').lower()[:10]}"
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+
+    link = CallLink(
+        code=code,
+        creator_user_id=current_user.id,
+        creator_name=current_user.display_name,
+        creator_phone=current_user.phone,
+        call_type=call_type,
+        low_data=bool(payload.low_data),
+        expires_at=expires_at,
+    )
+    session.add(link)
+    session.commit()
+    session.refresh(link)
+
+    return CallLinkPublic(
+        code=link.code,
+        creator_name=link.creator_name,
+        call_type=link.call_type,
+        low_data=link.low_data,
+        share_path=f"/?join={link.code}",
+        expires_at=link.expires_at,
+        expired=False,
+    )
+
+
+@app.get("/call-links/{code}", response_model=CallLinkPublic)
+def get_call_link(code: str, session: Session = Depends(get_session)):
+    clean_code = code.strip()
+    link = session.exec(select(CallLink).where(CallLink.code == clean_code)).first()
+    if not link:
+        raise HTTPException(status_code=404, detail="Call link not found or invalid.")
+
+    return CallLinkPublic(
+        code=link.code,
+        creator_name=link.creator_name,
+        call_type=link.call_type,
+        low_data=link.low_data,
+        share_path=f"/?join={link.code}",
+        expires_at=link.expires_at,
+        expired=_is_expired(link.expires_at),
+    )
+
+
+@app.get("/push/public-key")
+def get_push_public_key():
+    pub_key = get_env_value("VAPID_PUBLIC_KEY")
+    return {"publicKey": pub_key, "enabled": bool(pub_key)}
+
+
+@app.post("/push/subscribe", status_code=201)
+def subscribe_push(
+    payload: PushSubscribeRequest,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    endpoint = payload.endpoint.strip()
+    if not endpoint or not payload.p256dh or not payload.auth:
+        raise HTTPException(status_code=400, detail="Invalid push subscription payload.")
+
+    existing = session.exec(
+        select(PushSubscriptionRecord).where(PushSubscriptionRecord.endpoint == endpoint)
+    ).first()
+    if existing:
+        existing.user_id = current_user.id
+        existing.phone = current_user.phone
+        existing.p256dh = payload.p256dh
+        existing.auth = payload.auth
+        session.add(existing)
+    else:
+        session.add(
+            PushSubscriptionRecord(
+                user_id=current_user.id,
+                phone=current_user.phone,
+                endpoint=endpoint,
+                p256dh=payload.p256dh,
+                auth=payload.auth,
+            )
+        )
+    session.commit()
+    return {"status": "subscribed"}
+
+
+@app.delete("/push/subscribe")
+def unsubscribe_push(
+    endpoint: str | None = None,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    query = select(PushSubscriptionRecord).where(PushSubscriptionRecord.user_id == current_user.id)
+    if endpoint:
+        query = query.where(PushSubscriptionRecord.endpoint == endpoint)
+    rows = session.exec(query).all()
+    for row in rows:
+        session.delete(row)
+    session.commit()
+    return {"status": "unsubscribed", "removed": len(rows)}
+
+
 # ========== HEALTH & ROOM ENDPOINTS ==========
 
 
@@ -762,15 +1040,105 @@ async def delete_room_message(
     return {"status": "deleted", "id": message_id}
 
 
-# ========== LIVE WEBSOCKET ENDPOINT (CHAT + WEBRTC CALL SIGNALING) ==========
+# ========== LIVE WEBSOCKET ENDPOINTS (GLOBAL RINGING, CALL LINKS & ROOM CHAT) ==========
 
 SIGNALING_TYPES = {
     "call-offer",
+    "call-ringing",
     "call-answer",
     "call-ice",
     "call-reject",
     "call-end",
+    "call-ready",
 }
+
+
+def resolve_user_from_token(raw_token: str) -> User | None:
+    if not raw_token:
+        return None
+    with Session(engine) as session:
+        user_session = session.exec(
+            select(UserSession).where(UserSession.token_hash == hash_token(raw_token))
+        ).first()
+        if not user_session or _is_expired(user_session.expires_at):
+            return None
+        return session.get(User, user_session.user_id)
+
+
+@app.websocket("/ws/user")
+async def user_signal_websocket(websocket: WebSocket, token: str = ""):
+    user = resolve_user_from_token(token)
+    if not user:
+        await websocket.close(code=4401)
+        return
+
+    await user_signals.connect(user.phone, websocket)
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+
+            msg_type = data.get("type")
+            to_phone_raw = data.get("to_phone") or ""
+            if msg_type not in SIGNALING_TYPES or not to_phone_raw:
+                continue
+
+            try:
+                target_phone = normalize_phone(to_phone_raw)
+            except HTTPException:
+                continue
+
+            relay = {
+                **data,
+                "from": user.display_name,
+                "from_phone": user.phone,
+            }
+            delivered = await user_signals.send_to_phone(target_phone, relay)
+
+            if msg_type == "call-offer":
+                if delivered:
+                    await websocket.send_text(
+                        json.dumps({"type": "call-ringing", "to_phone": target_phone})
+                    )
+                else:
+                    # Wake up sleeping phone via Web Push if subscribed
+                    with Session(engine) as session:
+                        call_label = "video" if data.get("callType") == "video" else "voice"
+                        send_web_push_to_phone(
+                            session,
+                            target_phone,
+                            title=f"Incoming BioChat {call_label} call",
+                            body=f"{user.display_name} ({user.phone}) is calling you",
+                            url="/",
+                        )
+                    await websocket.send_text(
+                        json.dumps({"type": "call-offline", "to_phone": target_phone})
+                    )
+    except WebSocketDisconnect:
+        user_signals.disconnect(user.phone, websocket)
+
+
+@app.websocket("/ws/call-link/{code}")
+async def call_link_websocket(websocket: WebSocket, code: str, username: str = "Guest"):
+    room_key = f"link_{code.strip()}"
+    await manager.connect(room_key, websocket, username)
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                data = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+
+            msg_type = data.get("type")
+            if msg_type in SIGNALING_TYPES:
+                relay = {**data, "from": data.get("from") or username}
+                await manager.broadcast(room_key, relay, exclude=websocket)
+    except WebSocketDisconnect:
+        await manager.disconnect(room_key, websocket)
 
 
 @app.websocket("/ws/{room_slug}")
@@ -798,7 +1166,7 @@ async def websocket_endpoint(websocket: WebSocket, room_slug: str, username: str
         await manager.disconnect(room_slug, websocket)
 
 
-# ========== SERVE FRONTEND & SERVICE WORKER ON SAME ORIGIN ==========
+# ========== SERVE FRONTEND, PWA MANIFEST & SERVICE WORKER ON SAME ORIGIN ==========
 
 
 @app.get("/")
@@ -820,3 +1188,13 @@ def serve_js():
 @app.get("/sw.js")
 def serve_sw():
     return FileResponse(BASE_DIR / "sw.js", media_type="application/javascript")
+
+
+@app.get("/manifest.json")
+def serve_manifest():
+    return FileResponse(BASE_DIR / "manifest.json", media_type="application/manifest+json")
+
+
+@app.get("/icon.svg")
+def serve_icon():
+    return FileResponse(BASE_DIR / "icon.svg", media_type="image/svg+xml")

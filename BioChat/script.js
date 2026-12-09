@@ -9,11 +9,13 @@ const PRODUCTION_API_URL = window.location.origin;
 const API_BASE_URL = IS_LOCAL_HOST ? "http://127.0.0.1:8003" : PRODUCTION_API_URL;
 const WS_BASE_URL = API_BASE_URL.replace(/^http/, "ws");
 
-const RTC_CONFIG = {
+let rtcConfig = {
     iceServers: [
         { urls: "stun:stun.l.google.com:19302" },
-        { urls: "stun:stun1.l.google.com:19302" }
-    ]
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun.cloudflare.com:3478" }
+    ],
+    iceCandidatePoolSize: 4
 };
 
 /* ========== 2. DOM ELEMENTS ========== */
@@ -25,7 +27,13 @@ const connectionText = document.getElementById("connection-text");
 const addContactBtn = document.getElementById("add-contact-btn");
 const sidebarAddContactBtn = document.getElementById("sidebar-add-contact-btn");
 const emptyAddContactBtn = document.getElementById("empty-add-contact-btn");
+const callLinkBtn = document.getElementById("call-link-btn");
+const emptyCallLinkBtn = document.getElementById("empty-call-link-btn");
+const notifBtn = document.getElementById("notif-btn");
+const installAppBtn = document.getElementById("install-app-btn");
 const themeToggleBtn = document.getElementById("theme-toggle-btn");
+const lowDataToggle = document.getElementById("low-data-toggle");
+const lowDataDesc = document.getElementById("low-data-desc");
 const chatSearchInput = document.getElementById("chat-search-input");
 const sidebarTabs = document.querySelectorAll(".sidebar-tab");
 const chatListEl = document.getElementById("chat-list");
@@ -37,6 +45,11 @@ const currentUsernameEl = document.getElementById("current-username");
 const currentUserPhoneEl = document.getElementById("current-user-phone");
 const userNetworkStatusEl = document.getElementById("user-network-status");
 const logoutBtn = document.getElementById("logout-btn");
+
+const callMiniBar = document.getElementById("call-mini-bar");
+const expandCallBtn = document.getElementById("expand-call-btn");
+const callMiniText = document.getElementById("call-mini-text");
+const miniDisconnectBtn = document.getElementById("mini-disconnect-btn");
 
 const emptyChatState = document.getElementById("empty-chat-state");
 const activeChatView = document.getElementById("active-chat-view");
@@ -51,12 +64,16 @@ const videoCallBtn = document.getElementById("video-call-btn");
 const headerDisconnectBtn = document.getElementById("header-disconnect-btn");
 const roomInfoBtn = document.getElementById("room-info-btn");
 
-const callPanel = document.getElementById("call-panel");
+// Full-screen WhatsApp-style Call Overlay
+const callOverlay = document.getElementById("call-overlay");
+const minimizeCallBtn = document.getElementById("minimize-call-btn");
 const callPeerAvatar = document.getElementById("call-peer-avatar");
 const callPeerName = document.getElementById("call-peer-name");
+const callPeerPhone = document.getElementById("call-peer-phone");
 const callStatusText = document.getElementById("call-status-text");
 const callTypeBadge = document.getElementById("call-type-badge");
 const callTimerEl = document.getElementById("call-timer");
+const callDataStatsEl = document.getElementById("call-data-stats");
 const callVideoStage = document.getElementById("call-video-stage");
 const remoteVideo = document.getElementById("remote-video");
 const localVideo = document.getElementById("local-video");
@@ -65,9 +82,33 @@ const incomingCallControls = document.getElementById("incoming-call-controls");
 const activeCallControls = document.getElementById("active-call-controls");
 const acceptCallBtn = document.getElementById("accept-call-btn");
 const declineCallBtn = document.getElementById("decline-call-btn");
+const callLowDataBtn = document.getElementById("call-low-data-btn");
+const callLowDataLabel = document.getElementById("call-low-data-label");
 const muteCallBtn = document.getElementById("mute-call-btn");
+const muteCallLabel = document.getElementById("mute-call-label");
+const cameraCallWrap = document.getElementById("camera-call-wrap");
 const cameraCallBtn = document.getElementById("camera-call-btn");
+const cameraCallLabel = document.getElementById("camera-call-label");
 const disconnectCallBtn = document.getElementById("disconnect-call-btn");
+
+// Call Link Modals
+const callLinkModal = document.getElementById("call-link-modal");
+const callLinkErrorEl = document.getElementById("call-link-error");
+const linkTypeBtns = document.querySelectorAll(".link-type-btn");
+const callLinkResultEl = document.getElementById("call-link-result");
+const generatedCallLinkInput = document.getElementById("generated-call-link-input");
+const copyCallLinkBtn = document.getElementById("copy-call-link-btn");
+const shareCallLinkBtn = document.getElementById("share-call-link-btn");
+const joinCreatedLinkBtn = document.getElementById("join-created-link-btn");
+const closeCallLinkBtn = document.getElementById("close-call-link-btn");
+const generateCallLinkBtn = document.getElementById("generate-call-link-btn");
+
+const guestJoinModal = document.getElementById("guest-join-modal");
+const guestJoinSubtitle = document.getElementById("guest-join-subtitle");
+const guestJoinErrorEl = document.getElementById("guest-join-error");
+const guestJoinForm = document.getElementById("guest-join-form");
+const guestNameInput = document.getElementById("guest-name-input");
+const guestJoinBtn = document.getElementById("guest-join-btn");
 
 const messagesContainer = document.getElementById("messages-container");
 const typingIndicatorEl = document.getElementById("typing-indicator");
@@ -121,6 +162,7 @@ const authSwitchBtn = document.getElementById("auth-switch-btn");
 
 const STORAGE_KEYS = {
     theme: "biochat_theme",
+    lowData: "biochat_low_data",
     authToken: "biochat_auth_token",
     authUser: "biochat_auth_user",
     contactsPrefix: "biochat_contacts_",
@@ -141,6 +183,10 @@ let authUser = loadStoredJson(STORAGE_KEYS.authUser, null);
 let currentUser = authUser && authUser.display_name ? authUser.display_name : "";
 let authMode = "login";
 
+let lowDataMode = localStorage.getItem(STORAGE_KEYS.lowData) !== "false"; // Enabled by default
+let deferredInstallPrompt = null;
+let swRegistration = null;
+
 let contacts = [];
 let callHistory = [];
 let activeContactId = null;
@@ -152,25 +198,39 @@ let roomOnlineUsers = [];
 
 let activeSocket = null;
 let reconnectTimer = null;
+let userSignalSocket = null;
+let userSignalReconnectTimer = null;
+let linkCallSocket = null;
+
 let typingTimeout = null;
 let lastTypingSentAt = 0;
 let serverOnline = false;
 let replyingTo = null;
 
-// Call state (WebRTC + UI)
+let selectedLinkCallType = "audio";
+let createdCallLinkInfo = null;
+let pendingGuestInvite = null;
+
+// Call state (Global WebRTC + Low-Data Engine + Call Links)
 let callState = {
-    status: "idle", // "idle" | "calling" | "incoming" | "connected"
+    status: "idle", // "idle" | "waiting" | "calling" | "ringing" | "incoming" | "connected"
+    mode: "contact", // "contact" | "link"
+    linkCode: "",
     type: "audio",  // "audio" | "video"
-    contact: null,
+    contact: null,  // { name, phone, room_slug }
     peerConnection: null,
     localStream: null,
     incomingOffer: null,
     muted: false,
     cameraOff: false,
+    minimized: false,
     seconds: 0,
+    bytesUsed: 0,
     timerInterval: null,
+    statsInterval: null,
     ringInterval: null,
-    isOutgoing: true
+    isOutgoing: true,
+    statusNote: ""
 };
 
 function loadStoredJson(key, fallback) {
@@ -230,6 +290,11 @@ function formatDuration(totalSeconds) {
     return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function formatBytesToMB(bytes) {
+    const mb = bytes / (1024 * 1024);
+    return `${mb.toFixed(2)} MB`;
+}
+
 function createClientId() {
     return `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -251,7 +316,18 @@ function getActiveContact() {
     return contacts.find(c => c.room_slug === activeRoomSlug) || null;
 }
 
-/* ========== 4. THEME TOGGLE (LIGHT <-> MIDNIGHT NAVY DARK) ========== */
+function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+        outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+}
+
+/* ========== 4. THEME, LOW-DATA MODE, PWA INSTALL & PUSH NOTIFICATIONS ========== */
 
 function applyTheme(theme) {
     const isDark = theme === "dark";
@@ -274,8 +350,144 @@ if (themeToggleBtn) {
         applyTheme(next);
     });
 }
-
 applyTheme(localStorage.getItem(STORAGE_KEYS.theme) || "light");
+
+function updateLowDataUI() {
+    if (lowDataToggle) lowDataToggle.checked = lowDataMode;
+    if (lowDataDesc) {
+        lowDataDesc.textContent = lowDataMode
+            ? "~7 MB/hr · 16 kbps Opus + DTX"
+            : "Standard HD · ~15 MB/hr voice";
+    }
+    if (callState.status !== "idle") {
+        applyBitrateCaps(callState.peerConnection, lowDataMode);
+        renderCallOverlay();
+    }
+}
+
+if (lowDataToggle) {
+    lowDataToggle.addEventListener("change", () => {
+        lowDataMode = lowDataToggle.checked;
+        localStorage.setItem(STORAGE_KEYS.lowData, String(lowDataMode));
+        updateLowDataUI();
+    });
+}
+updateLowDataUI();
+
+// PWA Install Button
+window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (installAppBtn) installAppBtn.classList.remove("hidden");
+});
+
+if (installAppBtn) {
+    installAppBtn.addEventListener("click", async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice.catch(() => {});
+        deferredInstallPrompt = null;
+        installAppBtn.classList.add("hidden");
+    });
+}
+
+// Notifications & Free VAPID Web Push
+function updateNotifButtonUI() {
+    if (!notifBtn || typeof Notification === "undefined") return;
+    const granted = Notification.permission === "granted";
+    notifBtn.classList.toggle("notif-enabled", granted);
+    notifBtn.innerHTML = granted
+        ? '<i class="ri-notification-3-fill"></i>'
+        : '<i class="ri-notification-3-line"></i>';
+    notifBtn.title = granted ? "Call notifications enabled" : "Enable call notifications";
+}
+
+async function subscribeToWebPush() {
+    if (!swRegistration || !("PushManager" in window) || !authToken || !navigator.onLine) return;
+    try {
+        const keyRes = await fetch(`${API_BASE_URL}/push/public-key`);
+        if (!keyRes.ok) return;
+        const { publicKey, enabled } = await keyRes.json();
+        if (!enabled || !publicKey) return;
+
+        let sub = await swRegistration.pushManager.getSubscription();
+        if (!sub) {
+            sub = await swRegistration.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: urlBase64ToUint8Array(publicKey)
+            });
+        }
+
+        const subJson = sub.toJSON();
+        if (subJson && subJson.endpoint && subJson.keys) {
+            await fetch(`${API_BASE_URL}/push/subscribe`, {
+                method: "POST",
+                headers: getAuthHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({
+                    endpoint: subJson.endpoint,
+                    p256dh: subJson.keys.p256dh,
+                    auth: subJson.keys.auth
+                })
+            });
+        }
+    } catch (err) {
+        // Browser push subscription optional
+    }
+}
+
+async function enableCallNotifications() {
+    if (typeof Notification === "undefined") {
+        window.alert("This browser does not support notifications.");
+        return;
+    }
+    const permission = await Notification.requestPermission();
+    updateNotifButtonUI();
+    if (permission === "granted") {
+        await subscribeToWebPush();
+    }
+}
+
+function showBrowserIncomingCallNotification(callerName, callType) {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    if (!document.hidden) return;
+    try {
+        const label = callType === "video" ? "video" : "voice";
+        const n = new Notification(`Incoming BioChat ${label} call`, {
+            body: `${callerName} is calling you (Free Wi-Fi Call)`,
+            icon: "./icon.svg",
+            tag: "biochat-incoming-call",
+            requireInteraction: true
+        });
+        n.onclick = () => {
+            window.focus();
+            n.close();
+        };
+    } catch (err) {
+        // Ignore notification errors
+    }
+}
+
+if (notifBtn) {
+    notifBtn.addEventListener("click", enableCallNotifications);
+    updateNotifButtonUI();
+}
+
+async function loadRtcConfigFromServer() {
+    if (!navigator.onLine) return;
+    try {
+        const response = await fetch(`${API_BASE_URL}/rtc-config`);
+        if (!response.ok) return;
+        const data = await response.json();
+        if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+            rtcConfig = {
+                iceServers: data.iceServers,
+                iceCandidatePoolSize: 4
+            };
+        }
+    } catch (err) {
+        // Keep default STUN servers
+    }
+}
 
 /* ========== 5. PHONE LOGIN & REGISTRATION ========== */
 
@@ -397,6 +609,7 @@ function clearAuthSession() {
     localStorage.removeItem(STORAGE_KEYS.authUser);
 
     disconnectActiveSocket();
+    disconnectUserSignalSocket();
     updateUserUI();
     renderWorkspaceState();
     renderSidebar();
@@ -416,7 +629,7 @@ async function verifyStoredSession() {
             openAuthModal("login", "Your session expired. Please log in again.");
         }
     } catch (err) {
-        // Offline or server unavailable — keep cached session
+        // Keep cached session offline
     }
 }
 
@@ -428,7 +641,7 @@ async function handleLogout() {
                 headers: getAuthHeaders()
             });
         } catch (err) {
-            // Proceed with local logout even if offline
+            // Proceed offline
         }
     }
     clearAuthSession();
@@ -436,9 +649,7 @@ async function handleLogout() {
 }
 
 authTabs.forEach(tab => {
-    tab.addEventListener("click", () => {
-        setAuthMode(tab.dataset.authMode || "login");
-    });
+    tab.addEventListener("click", () => setAuthMode(tab.dataset.authMode || "login"));
 });
 
 if (authSwitchBtn) {
@@ -451,9 +662,7 @@ if (togglePasswordBtn && passwordInput) {
     togglePasswordBtn.addEventListener("click", () => {
         const reveal = passwordInput.type === "password";
         passwordInput.type = reveal ? "text" : "password";
-        if (confirmPasswordInput) {
-            confirmPasswordInput.type = reveal ? "text" : "password";
-        }
+        if (confirmPasswordInput) confirmPasswordInput.type = reveal ? "text" : "password";
         togglePasswordBtn.innerHTML = reveal
             ? '<i class="ri-eye-off-line"></i>'
             : '<i class="ri-eye-line"></i>';
@@ -477,12 +686,10 @@ if (authForm) {
             showAuthError("Please enter a valid phone number (7 to 15 digits, optional leading +).");
             return;
         }
-
         if (password.length < 6) {
             showAuthError("Password must be at least 6 characters long.");
             return;
         }
-
         if (isRegister) {
             if (!displayName) {
                 showAuthError("Please enter your display name.");
@@ -531,18 +738,14 @@ if (authForm) {
     });
 }
 
-if (logoutBtn) {
-    logoutBtn.addEventListener("click", handleLogout);
-}
+if (logoutBtn) logoutBtn.addEventListener("click", handleLogout);
 
 /* ========== 6. NETWORK & OFFLINE QUEUE STATUS UI ========== */
 
 function updatePendingBadge() {
     const count = pendingQueue.length;
     if (pendingCountEl) pendingCountEl.textContent = String(count);
-    if (pendingSyncBadge) {
-        pendingSyncBadge.classList.toggle("hidden", count === 0);
-    }
+    if (pendingSyncBadge) pendingSyncBadge.classList.toggle("hidden", count === 0);
 }
 
 function updateActiveContactStatusLine() {
@@ -608,12 +811,8 @@ function renderWorkspaceState() {
     const contact = getActiveContact();
     const hasActiveContact = Boolean(contact);
 
-    if (emptyChatState) {
-        emptyChatState.classList.toggle("hidden", hasActiveContact);
-    }
-    if (activeChatView) {
-        activeChatView.classList.toggle("hidden", !hasActiveContact);
-    }
+    if (emptyChatState) emptyChatState.classList.toggle("hidden", hasActiveContact);
+    if (activeChatView) activeChatView.classList.toggle("hidden", !hasActiveContact);
 
     if (hasActiveContact) {
         if (activeRoomNameEl) activeRoomNameEl.textContent = contact.name;
@@ -652,10 +851,7 @@ function renderContactList() {
     });
 
     chatListEl.innerHTML = "";
-
-    if (contacts.length === 0) {
-        return;
-    }
+    if (contacts.length === 0) return;
 
     if (filtered.length === 0) {
         const emptySearch = document.createElement("li");
@@ -751,7 +947,7 @@ function renderCallHistoryList() {
         empty.innerHTML = `
             <div class="empty-icon-circle"><i class="ri-phone-line"></i></div>
             <h3>No recent calls</h3>
-            <p>Select a contact and click Call to start a voice or video call.</p>
+            <p>Call a contact over Wi-Fi or generate a free Call Link.</p>
         `;
         callHistoryListEl.appendChild(empty);
         return;
@@ -798,7 +994,7 @@ function renderCallHistoryList() {
             const matching = contacts.find(c => c.room_slug === item.room_slug || c.phone === peerPhone);
             if (matching) {
                 selectContact(matching.room_slug, true);
-                startCall(item.call_type === "video" ? "video" : "audio");
+                startContactCall(item.call_type === "video" ? "video" : "audio");
             } else {
                 openAddContactModal(peerName || "", peerPhone || "");
             }
@@ -828,27 +1024,20 @@ function selectContact(roomSlug, openMobilePanel = false) {
     clearReplyTarget();
     closeEmojiPicker();
 
-    if (openMobilePanel && chatAppEl) {
-        chatAppEl.classList.add("chat-open");
-    }
+    if (openMobilePanel && chatAppEl) chatAppEl.classList.add("chat-open");
     if (typingIndicatorEl) typingIndicatorEl.classList.add("hidden");
 
     renderWorkspaceState();
     renderSidebar();
     renderMessages(roomSlug);
     fetchRoomMessages(roomSlug);
-    connectWebSocket(roomSlug);
+    connectRoomWebSocket(roomSlug);
 }
 
 if (mobileBackBtn && chatAppEl) {
-    mobileBackBtn.addEventListener("click", () => {
-        chatAppEl.classList.remove("chat-open");
-    });
+    mobileBackBtn.addEventListener("click", () => chatAppEl.classList.remove("chat-open"));
 }
-
-if (chatSearchInput) {
-    chatSearchInput.addEventListener("input", renderSidebar);
-}
+if (chatSearchInput) chatSearchInput.addEventListener("input", renderSidebar);
 
 sidebarTabs.forEach(tab => {
     tab.addEventListener("click", () => {
@@ -893,11 +1082,7 @@ function closeAddContactModal() {
 [addContactBtn, sidebarAddContactBtn, emptyAddContactBtn].forEach(btn => {
     if (btn) btn.addEventListener("click", () => openAddContactModal());
 });
-
-if (cancelContactBtn) {
-    cancelContactBtn.addEventListener("click", closeAddContactModal);
-}
-
+if (cancelContactBtn) cancelContactBtn.addEventListener("click", closeAddContactModal);
 if (addContactModal) {
     addContactModal.addEventListener("click", (e) => {
         if (e.target === addContactModal) closeAddContactModal();
@@ -950,7 +1135,6 @@ if (addContactForm) {
                 }
                 newContact = data;
             } else {
-                // Offline fallback contact creation
                 newContact = {
                     id: Date.now(),
                     name,
@@ -1011,14 +1195,13 @@ if (contactInfoModal) {
 if (infoVoiceCallBtn) {
     infoVoiceCallBtn.addEventListener("click", () => {
         closeContactInfoModal();
-        startCall("audio");
+        startContactCall("audio");
     });
 }
-
 if (infoVideoCallBtn) {
     infoVideoCallBtn.addEventListener("click", () => {
         closeContactInfoModal();
-        startCall("video");
+        startContactCall("video");
     });
 }
 
@@ -1038,7 +1221,7 @@ if (deleteContactBtn) {
                     headers: getAuthHeaders()
                 });
             } catch (err) {
-                // Remove locally even if offline
+                // Remove locally
             }
         }
 
@@ -1058,7 +1241,369 @@ if (deleteContactBtn) {
     });
 }
 
-/* ========== 9. VOICE & VIDEO CALLING (WEBRTC + DISCONNECT + CALL LOGS) ========== */
+/* ========== 9. FREE CALL LINKS (FOR PEOPLE WITHOUT BIOCHAT) ========== */
+
+function openCallLinkModal() {
+    if (!currentUser || !authToken) {
+        openAuthModal("login");
+        return;
+    }
+    if (!callLinkModal) return;
+    if (callLinkErrorEl) callLinkErrorEl.classList.add("hidden");
+    if (callLinkResultEl) callLinkResultEl.classList.add("hidden");
+    createdCallLinkInfo = null;
+    callLinkModal.classList.remove("hidden");
+}
+
+function closeCallLinkModal() {
+    if (callLinkModal) callLinkModal.classList.add("hidden");
+}
+
+[callLinkBtn, emptyCallLinkBtn].forEach(btn => {
+    if (btn) btn.addEventListener("click", openCallLinkModal);
+});
+if (closeCallLinkBtn) closeCallLinkBtn.addEventListener("click", closeCallLinkModal);
+if (callLinkModal) {
+    callLinkModal.addEventListener("click", (e) => {
+        if (e.target === callLinkModal) closeCallLinkModal();
+    });
+}
+
+linkTypeBtns.forEach(btn => {
+    btn.addEventListener("click", () => {
+        selectedLinkCallType = btn.dataset.linkType === "video" ? "video" : "audio";
+        linkTypeBtns.forEach(b => b.classList.toggle("active", b === btn));
+    });
+});
+
+if (generateCallLinkBtn) {
+    generateCallLinkBtn.addEventListener("click", async () => {
+        if (callLinkErrorEl) callLinkErrorEl.classList.add("hidden");
+        generateCallLinkBtn.disabled = true;
+        generateCallLinkBtn.textContent = "Generating...";
+
+        try {
+            const response = await fetch(`${API_BASE_URL}/call-links`, {
+                method: "POST",
+                headers: getAuthHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ call_type: selectedLinkCallType, low_data: lowDataMode })
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                if (callLinkErrorEl) {
+                    callLinkErrorEl.textContent = data.detail || "Could not create call link.";
+                    callLinkErrorEl.classList.remove("hidden");
+                }
+                return;
+            }
+            createdCallLinkInfo = data;
+            const shareOrigin = window.location.protocol.startsWith("http")
+                ? window.location.origin
+                : API_BASE_URL;
+            const fullUrl = `${shareOrigin}${data.share_path}`;
+            if (generatedCallLinkInput) generatedCallLinkInput.value = fullUrl;
+            if (callLinkResultEl) callLinkResultEl.classList.remove("hidden");
+        } catch (err) {
+            if (callLinkErrorEl) {
+                callLinkErrorEl.textContent = "Server unreachable. Make sure BioChat is online.";
+                callLinkErrorEl.classList.remove("hidden");
+            }
+        } finally {
+            generateCallLinkBtn.disabled = false;
+            generateCallLinkBtn.textContent = "Generate Link";
+        }
+    });
+}
+
+if (copyCallLinkBtn && generatedCallLinkInput) {
+    copyCallLinkBtn.addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText(generatedCallLinkInput.value);
+            copyCallLinkBtn.innerHTML = '<i class="ri-check-line"></i> Copied!';
+            setTimeout(() => {
+                copyCallLinkBtn.innerHTML = '<i class="ri-file-copy-line"></i> Copy Link';
+            }, 1800);
+        } catch (err) {
+            generatedCallLinkInput.select();
+        }
+    });
+}
+
+if (shareCallLinkBtn && generatedCallLinkInput) {
+    shareCallLinkBtn.addEventListener("click", async () => {
+        const url = generatedCallLinkInput.value;
+        if (navigator.share) {
+            try {
+                await navigator.share({
+                    title: "Join my free BioChat Wi-Fi call",
+                    text: `${currentUser || "Someone"} invited you to a free low-data BioChat call — tap to join:`,
+                    url
+                });
+                return;
+            } catch (err) {
+                // Fallback to copy
+            }
+        }
+        if (copyCallLinkBtn) copyCallLinkBtn.click();
+    });
+}
+
+if (joinCreatedLinkBtn) {
+    joinCreatedLinkBtn.addEventListener("click", () => {
+        if (!createdCallLinkInfo) return;
+        const info = createdCallLinkInfo;
+        closeCallLinkModal();
+        enterCallLinkRoom(info.code, info.call_type, currentUser || "Host", true, info.low_data);
+    });
+}
+
+async function checkUrlForCallLinkInvite() {
+    const params = new URLSearchParams(window.location.search);
+    const joinCode = params.get("join");
+    if (!joinCode) return false;
+
+    if (guestJoinModal) guestJoinModal.classList.remove("hidden");
+    if (guestJoinErrorEl) guestJoinErrorEl.classList.add("hidden");
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/call-links/${encodeURIComponent(joinCode)}`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.expired) {
+            if (guestJoinSubtitle) guestJoinSubtitle.textContent = "This call link has expired or does not exist.";
+            if (guestJoinBtn) guestJoinBtn.disabled = true;
+            return true;
+        }
+
+        pendingGuestInvite = data;
+        const typeLabel = data.call_type === "video" ? "Video Call" : "Voice Call";
+        const dataTag = data.low_data ? " (Low-Data Mode)" : "";
+        if (guestJoinSubtitle) {
+            guestJoinSubtitle.textContent = `${data.creator_name} invited you to a free BioChat ${typeLabel}${dataTag}. No account needed!`;
+        }
+        if (guestNameInput && currentUser) {
+            guestNameInput.value = currentUser;
+        }
+        if (guestJoinBtn) guestJoinBtn.disabled = false;
+    } catch (err) {
+        if (guestJoinErrorEl) {
+            guestJoinErrorEl.textContent = "Could not load call invite. Check your connection.";
+            guestJoinErrorEl.classList.remove("hidden");
+        }
+    }
+    return true;
+}
+
+if (guestJoinForm) {
+    guestJoinForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (!pendingGuestInvite) return;
+        const guestName = (guestNameInput && guestNameInput.value.trim()) || currentUser || "Guest";
+        if (guestJoinModal) guestJoinModal.classList.add("hidden");
+        lowDataMode = pendingGuestInvite.low_data;
+        updateLowDataUI();
+        enterCallLinkRoom(
+            pendingGuestInvite.code,
+            pendingGuestInvite.call_type,
+            guestName,
+            false,
+            pendingGuestInvite.low_data,
+            pendingGuestInvite.creator_name
+        );
+    });
+}
+
+/* ========== 10. ULTRA-LOW-DATA WEBRTC ENGINE (OPUS 16 KBPS + DTX + FEC) ========== */
+
+/**
+ * Optimizes the WebRTC SDP for ultra-low mobile data usage:
+ * - Opus mono @ 16 kbps (Low-Data) or 32 kbps (Standard)
+ * - usedtx=1 (Discontinuous Transmission: stops sending packets during silence, saving 30-50% data!)
+ * - useinbandfec=1 (Forward Error Correction for clear speech on weak 3G/4G networks)
+ * - ptime=40 (40ms framing cuts UDP/RTP packet header overhead by ~40%)
+ */
+function optimizeSdpForLowData(sdp, isLowData) {
+    if (!sdp) return sdp;
+    const lines = sdp.split("\r\n");
+    let opusPayload = null;
+
+    for (const line of lines) {
+        const match = line.match(/^a=rtpmap:(\d+)\s+opus\/48000/i);
+        if (match) {
+            opusPayload = match[1];
+            break;
+        }
+    }
+    if (!opusPayload) return sdp;
+
+    const targetBitrate = isLowData ? 16000 : 32000;
+    const desiredParams = {
+        maxaveragebitrate: String(targetBitrate),
+        usedtx: "1",
+        useinbandfec: "1",
+        stereo: "0",
+        "sprop-stereo": "0"
+    };
+
+    const fmtpPrefix = `a=fmtp:${opusPayload} `;
+    let foundFmtp = false;
+    let foundPtime = false;
+
+    const updated = lines.map(line => {
+        if (line.startsWith(fmtpPrefix)) {
+            foundFmtp = true;
+            const existing = line.slice(fmtpPrefix.length).split(";").filter(Boolean);
+            const paramMap = {};
+            existing.forEach(pair => {
+                const [k, v] = pair.split("=");
+                if (k) paramMap[k.trim()] = (v || "").trim();
+            });
+            Object.assign(paramMap, desiredParams);
+            const merged = Object.entries(paramMap).map(([k, v]) => `${k}=${v}`).join(";");
+            return `${fmtpPrefix}${merged}`;
+        }
+        if (isLowData && line.startsWith("a=ptime:")) {
+            foundPtime = true;
+            return "a=ptime:40";
+        }
+        return line;
+    });
+
+    if (!foundFmtp) {
+        const rtpmapIdx = updated.findIndex(l => l.startsWith(`a=rtpmap:${opusPayload} `));
+        if (rtpmapIdx >= 0) {
+            const merged = Object.entries(desiredParams).map(([k, v]) => `${k}=${v}`).join(";");
+            updated.splice(rtpmapIdx + 1, 0, `${fmtpPrefix}${merged}`);
+        }
+    }
+
+    if (isLowData && !foundPtime) {
+        const audioIdx = updated.findIndex(l => l.startsWith("m=audio "));
+        if (audioIdx >= 0) {
+            updated.splice(audioIdx + 1, 0, "a=ptime:40", "a=maxptime:60");
+        }
+    }
+
+    return updated.join("\r\n");
+}
+
+async function applyBitrateCaps(pc, isLowData) {
+    if (!pc || typeof pc.getSenders !== "function") return;
+    const audioMax = isLowData ? 16000 : 32000;
+    const videoMax = isLowData ? 120000 : 500000;
+
+    for (const sender of pc.getSenders()) {
+        if (!sender.track) continue;
+        try {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+                params.encodings = [{}];
+            }
+            if (sender.track.kind === "audio") {
+                params.encodings[0].maxBitrate = audioMax;
+            } else if (sender.track.kind === "video") {
+                params.encodings[0].maxBitrate = videoMax;
+                params.encodings[0].maxFramerate = isLowData ? 12 : 24;
+                params.degradationPreference = "maintain-framerate";
+            }
+            await sender.setParameters(params);
+        } catch (err) {
+            // Some browsers don't allow setParameters on all tracks
+        }
+    }
+}
+
+async function acquireLocalMedia(callType) {
+    if (!window.isSecureContext && !IS_LOCAL_HOST) {
+        callState.statusNote = "HTTPS required on mobile for microphone";
+        return null;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        return null;
+    }
+
+    const audioConstraints = {
+        channelCount: 1,
+        sampleRate: lowDataMode ? 16000 : 48000,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+    };
+
+    const videoConstraints = callType === "video"
+        ? (lowDataMode
+            ? { width: { ideal: 320, max: 480 }, height: { ideal: 240, max: 360 }, frameRate: { ideal: 12, max: 15 } }
+            : { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24 } })
+        : false;
+
+    try {
+        return await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraints,
+            video: videoConstraints
+        });
+    } catch (err) {
+        if (callType === "video") {
+            try {
+                return await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
+            } catch (audioErr) {
+                return null;
+            }
+        }
+        return null;
+    }
+}
+
+function updateDataUsageDisplay() {
+    if (!callDataStatsEl) return;
+    const modeLabel = lowDataMode
+        ? (callState.type === "video" ? "Low-Data Video (~120 kbps)" : "Low-Data Opus (16 kbps + DTX)")
+        : (callState.type === "video" ? "Standard Video" : "Standard Voice (32 kbps)");
+    callDataStatsEl.innerHTML = `<i class="ri-signal-wifi-fill"></i> <span>${modeLabel} · ${formatBytesToMB(callState.bytesUsed)} used</span>`;
+}
+
+function startDataStatsMonitor() {
+    stopDataStatsMonitor();
+    callState.bytesUsed = 0;
+    updateDataUsageDisplay();
+
+    callState.statsInterval = setInterval(async () => {
+        if (callState.status === "idle") return;
+        let measured = 0;
+        if (callState.peerConnection && typeof callState.peerConnection.getStats === "function") {
+            try {
+                const stats = await callState.peerConnection.getStats();
+                stats.forEach(report => {
+                    if (report.type === "outbound-rtp" && typeof report.bytesSent === "number") {
+                        measured += report.bytesSent;
+                    }
+                    if (report.type === "inbound-rtp" && typeof report.bytesReceived === "number") {
+                        measured += report.bytesReceived;
+                    }
+                });
+            } catch (err) {
+                // Ignore stats error
+            }
+        }
+        if (measured > 0) {
+            callState.bytesUsed = measured;
+        } else if (callState.status === "connected" || callState.status === "calling") {
+            // Estimated low-data usage when solo-testing without remote RTP
+            const bytesPerSec = lowDataMode
+                ? (callState.type === "video" ? 16000 : 2000)
+                : (callState.type === "video" ? 64000 : 4000);
+            callState.bytesUsed += bytesPerSec * 2;
+        }
+        updateDataUsageDisplay();
+    }, 2000);
+}
+
+function stopDataStatsMonitor() {
+    if (callState.statsInterval) {
+        clearInterval(callState.statsInterval);
+        callState.statsInterval = null;
+    }
+}
+
+/* ========== 11. WHATSAPP-STYLE GLOBAL CALLING & SIGNALING ========== */
 
 function updateCallHeaderButtons() {
     const inCall = callState.status !== "idle";
@@ -1067,38 +1612,59 @@ function updateCallHeaderButtons() {
     if (headerDisconnectBtn) headerDisconnectBtn.disabled = !inCall;
 }
 
-function playRingTonePulse() {
+function playDualToneRing(isIncoming) {
     try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return;
         const ctx = new AudioCtx();
-        const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.value = 440;
-        gain.gain.value = 0.06;
-        osc.connect(gain);
+        gain.gain.value = 0.055;
         gain.connect(ctx.destination);
-        osc.start();
+
+        const freqs = isIncoming ? [523.25, 659.25] : [440, 480];
+        const oscs = freqs.map(f => {
+            const osc = ctx.createOscillator();
+            osc.type = "sine";
+            osc.frequency.value = f;
+            osc.connect(gain);
+            osc.start();
+            return osc;
+        });
+
         setTimeout(() => {
-            osc.stop();
+            oscs.forEach(o => o.stop());
             ctx.close().catch(() => {});
-        }, 280);
+        }, isIncoming ? 420 : 320);
     } catch (err) {
-        // Ignore browser autoplay restrictions
+        // Autoplay restricted before interaction
+    }
+
+    if (isIncoming && typeof navigator.vibrate === "function") {
+        try {
+            navigator.vibrate([350, 200, 350]);
+        } catch (err) {
+            // Ignore
+        }
     }
 }
 
-function startRingingSound() {
+function startRingingSound(isIncoming = false) {
     stopRingingSound();
-    playRingTonePulse();
-    callState.ringInterval = setInterval(playRingTonePulse, 2000);
+    playDualToneRing(isIncoming);
+    callState.ringInterval = setInterval(() => playDualToneRing(isIncoming), 2200);
 }
 
 function stopRingingSound() {
     if (callState.ringInterval) {
         clearInterval(callState.ringInterval);
         callState.ringInterval = null;
+    }
+    if (typeof navigator.vibrate === "function") {
+        try {
+            navigator.vibrate(0);
+        } catch (err) {
+            // Ignore
+        }
     }
 }
 
@@ -1108,7 +1674,11 @@ function startCallTimer() {
     if (callTimerEl) callTimerEl.textContent = "00:00";
     callState.timerInterval = setInterval(() => {
         callState.seconds++;
-        if (callTimerEl) callTimerEl.textContent = formatDuration(callState.seconds);
+        const formatted = formatDuration(callState.seconds);
+        if (callTimerEl) callTimerEl.textContent = formatted;
+        if (callMiniText && callState.contact) {
+            callMiniText.textContent = `${callState.contact.name} · ${formatted}`;
+        }
         updateActiveContactStatusLine();
     }, 1000);
 }
@@ -1120,96 +1690,124 @@ function stopCallTimer() {
     }
 }
 
-function sendSignal(payload) {
-    if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
-        activeSocket.send(JSON.stringify({ ...payload, from: currentUser }));
+function sendCallSignal(payload) {
+    if (callState.mode === "link") {
+        if (linkCallSocket && linkCallSocket.readyState === WebSocket.OPEN) {
+            linkCallSocket.send(JSON.stringify({ ...payload, from: currentUser || "Guest" }));
+        }
+        return;
+    }
+
+    const toPhone = callState.contact ? callState.contact.phone : "";
+    const roomSlug = callState.contact ? callState.contact.room_slug : activeRoomSlug;
+    const enriched = {
+        ...payload,
+        to_phone: toPhone,
+        room_slug: roomSlug,
+        from: currentUser,
+        from_phone: authUser ? authUser.phone : ""
+    };
+
+    // Primary: Global per-user WebSocket (rings callee from ANY screen!)
+    if (userSignalSocket && userSignalSocket.readyState === WebSocket.OPEN && toPhone) {
+        userSignalSocket.send(JSON.stringify(enriched));
+    } else if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+        activeSocket.send(JSON.stringify(enriched));
     }
 }
 
-function renderCallPanel() {
-    if (!callPanel) return;
+function renderCallOverlay() {
+    if (!callOverlay) return;
 
     if (callState.status === "idle") {
-        callPanel.classList.add("hidden");
+        callOverlay.classList.add("hidden");
+        callOverlay.classList.remove("video-connected");
+        if (callMiniBar) callMiniBar.classList.add("hidden");
         if (callVideoStage) callVideoStage.classList.add("hidden");
         updateCallHeaderButtons();
         updateActiveContactStatusLine();
         return;
     }
 
-    const peer = callState.contact || getActiveContact();
-    const peerName = peer ? peer.name : "Contact";
+    const peer = callState.contact || { name: "BioChat Call", phone: "" };
     const isVideo = callState.type === "video";
     const isIncoming = callState.status === "incoming";
 
-    if (callPeerAvatar) callPeerAvatar.textContent = peerName.charAt(0).toUpperCase();
-    if (callPeerName) callPeerName.textContent = peerName;
+    if (callPeerAvatar) callPeerAvatar.textContent = (peer.name || "C").charAt(0).toUpperCase();
+    if (callPeerName) callPeerName.textContent = peer.name || "BioChat Call";
+    if (callPeerPhone) callPeerPhone.textContent = peer.phone || (callState.mode === "link" ? "Free Wi-Fi Call Link" : "");
+
     if (callTypeBadge) {
-        callTypeBadge.innerHTML = isVideo
-            ? '<i class="ri-vidicon-line"></i> Video'
-            : '<i class="ri-phone-line"></i> Voice';
+        callTypeBadge.innerHTML = lowDataMode
+            ? '<i class="ri-leaf-fill"></i> Low Data'
+            : (isVideo ? '<i class="ri-vidicon-line"></i> HD Video' : '<i class="ri-phone-line"></i> HD Voice');
     }
 
     if (callStatusText) {
-        if (callState.status === "calling") callStatusText.textContent = "Calling...";
-        else if (callState.status === "incoming") callStatusText.textContent = `Incoming ${callState.type} call...`;
-        else callStatusText.textContent = callState.localStream ? "Connected" : "Connected (audio unavailable on device)";
+        if (callState.status === "waiting") {
+            callStatusText.textContent = "Waiting for guest to open your link...";
+        } else if (callState.status === "calling") {
+            callStatusText.textContent = callState.statusNote || "Calling over Wi-Fi...";
+        } else if (callState.status === "ringing") {
+            callStatusText.textContent = "Ringing...";
+        } else if (callState.status === "incoming") {
+            callStatusText.textContent = `Incoming BioChat ${isVideo ? "Video" : "Voice"} Call`;
+        } else {
+            callStatusText.textContent = callState.statusNote || "Connected · Free Wi-Fi Call";
+        }
     }
 
     if (incomingCallControls) incomingCallControls.classList.toggle("hidden", !isIncoming);
     if (activeCallControls) activeCallControls.classList.toggle("hidden", isIncoming);
-    if (cameraCallBtn) cameraCallBtn.classList.toggle("hidden", !isVideo);
+    if (cameraCallWrap) cameraCallWrap.classList.toggle("hidden", !isVideo);
     if (callVideoStage) callVideoStage.classList.toggle("hidden", !isVideo || isIncoming);
+    callOverlay.classList.toggle("video-connected", isVideo && callState.status === "connected");
+
+    if (callLowDataBtn) {
+        callLowDataBtn.classList.toggle("active-leaf", lowDataMode);
+    }
+    if (callLowDataLabel) {
+        callLowDataLabel.textContent = lowDataMode ? "Low Data On" : "Standard";
+    }
 
     if (muteCallBtn) {
         muteCallBtn.classList.toggle("active-toggle", callState.muted);
         muteCallBtn.innerHTML = callState.muted
-            ? '<i class="ri-mic-off-line"></i> <span>Unmute</span>'
-            : '<i class="ri-mic-line"></i> <span>Mute</span>';
+            ? '<i class="ri-mic-off-line"></i>'
+            : '<i class="ri-mic-line"></i>';
     }
+    if (muteCallLabel) muteCallLabel.textContent = callState.muted ? "Unmute" : "Mute";
 
     if (cameraCallBtn) {
         cameraCallBtn.classList.toggle("active-toggle", callState.cameraOff);
         cameraCallBtn.innerHTML = callState.cameraOff
-            ? '<i class="ri-vidicon-off-line"></i> <span>Cam Off</span>'
-            : '<i class="ri-vidicon-line"></i> <span>Camera</span>';
+            ? '<i class="ri-vidicon-off-line"></i>'
+            : '<i class="ri-vidicon-line"></i>';
+    }
+    if (cameraCallLabel) cameraCallLabel.textContent = callState.cameraOff ? "Cam Off" : "Camera";
+
+    if (callState.minimized) {
+        callOverlay.classList.add("hidden");
+        if (callMiniBar) callMiniBar.classList.remove("hidden");
+        if (callMiniText) callMiniText.textContent = `${peer.name} · ${formatDuration(callState.seconds)}`;
+    } else {
+        callOverlay.classList.remove("hidden");
+        if (callMiniBar) callMiniBar.classList.add("hidden");
     }
 
-    callPanel.classList.remove("hidden");
+    updateDataUsageDisplay();
     updateCallHeaderButtons();
     updateActiveContactStatusLine();
-}
-
-async function acquireLocalMedia(callType) {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        return null;
-    }
-    try {
-        return await navigator.mediaDevices.getUserMedia({
-            audio: true,
-            video: callType === "video"
-        });
-    } catch (err) {
-        // Fallback to audio-only if camera failed on a video call
-        if (callType === "video") {
-            try {
-                return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-            } catch (audioErr) {
-                return null;
-            }
-        }
-        return null;
-    }
 }
 
 function createPeerConnection() {
     if (typeof RTCPeerConnection === "undefined") return null;
 
-    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const pc = new RTCPeerConnection(rtcConfig);
 
     pc.onicecandidate = (event) => {
         if (event.candidate) {
-            sendSignal({ type: "call-ice", candidate: event.candidate });
+            sendCallSignal({ type: "call-ice", candidate: event.candidate });
         }
     };
 
@@ -1228,8 +1826,10 @@ function createPeerConnection() {
         if (pc.connectionState === "connected") {
             stopRingingSound();
             callState.status = "connected";
+            callState.statusNote = "";
             if (!callState.timerInterval) startCallTimer();
-            renderCallPanel();
+            applyBitrateCaps(pc, lowDataMode);
+            renderCallOverlay();
         } else if (pc.connectionState === "disconnected" || pc.connectionState === "failed") {
             endCall({ notifyPeer: false, logStatus: "completed" });
         }
@@ -1238,20 +1838,25 @@ function createPeerConnection() {
     return pc;
 }
 
-async function startCall(callType = "audio") {
+async function startContactCall(callType = "audio") {
     const contact = getActiveContact();
     if (!contact || callState.status !== "idle") return;
 
     callState.status = "calling";
+    callState.mode = "contact";
+    callState.linkCode = "";
     callState.type = callType;
     callState.contact = contact;
     callState.muted = false;
     callState.cameraOff = false;
+    callState.minimized = false;
     callState.isOutgoing = true;
+    callState.statusNote = "";
     callState.seconds = 0;
 
-    renderCallPanel();
-    startRingingSound();
+    renderCallOverlay();
+    startRingingSound(false);
+    startDataStatsMonitor();
 
     const stream = await acquireLocalMedia(callType);
     callState.localStream = stream;
@@ -1265,6 +1870,7 @@ async function startCall(callType = "audio") {
 
     if (pc && stream) {
         stream.getTracks().forEach(track => pc.addTrack(track, stream));
+        await applyBitrateCaps(pc, lowDataMode);
     }
 
     if (pc) {
@@ -1273,41 +1879,168 @@ async function startCall(callType = "audio") {
                 offerToReceiveAudio: true,
                 offerToReceiveVideo: callType === "video"
             });
-            await pc.setLocalDescription(offer);
-            sendSignal({
+            const optimizedSdp = optimizeSdpForLowData(offer.sdp, lowDataMode);
+            const optimizedOffer = { type: offer.type, sdp: optimizedSdp };
+            await pc.setLocalDescription(optimizedOffer);
+            sendCallSignal({
                 type: "call-offer",
                 callType,
-                sdp: offer,
-                callerPhone: authUser ? authUser.phone : ""
+                lowData: lowDataMode,
+                sdp: optimizedOffer
             });
         } catch (err) {
             console.warn("WebRTC offer skipped:", err);
         }
     }
 
-    // Start live timer cleanly even if testing solo on a single device
     startCallTimer();
 }
 
-async function handleIncomingOffer(payload) {
-    const contact = getActiveContact();
-    if (!contact) return;
-
+function enterCallLinkRoom(code, callType, displayName, isHost, linkLowData = true, hostName = "") {
     if (callState.status !== "idle") {
-        sendSignal({ type: "call-reject", reason: "busy" });
+        endCall({ notifyPeer: true, logStatus: "cancelled" });
+    }
+    if (linkCallSocket) {
+        linkCallSocket.onclose = null;
+        linkCallSocket.close();
+        linkCallSocket = null;
+    }
+
+    lowDataMode = linkLowData;
+    updateLowDataUI();
+
+    callState.status = isHost ? "waiting" : "calling";
+    callState.mode = "link";
+    callState.linkCode = code;
+    callState.type = callType;
+    callState.contact = {
+        name: isHost ? "Free Call Link Room" : (hostName || "BioChat Host"),
+        phone: `Code: ${code}`,
+        room_slug: `link_${code}`
+    };
+    callState.muted = false;
+    callState.cameraOff = false;
+    callState.minimized = false;
+    callState.isOutgoing = isHost;
+    callState.statusNote = isHost ? "" : "Connecting to free Wi-Fi call...";
+    callState.seconds = 0;
+
+    renderCallOverlay();
+    startDataStatsMonitor();
+
+    const wsUrl = `${WS_BASE_URL}/ws/call-link/${encodeURIComponent(code)}?username=${encodeURIComponent(displayName)}`;
+    const socket = new WebSocket(wsUrl);
+    linkCallSocket = socket;
+
+    socket.onopen = async () => {
+        const stream = await acquireLocalMedia(callType);
+        callState.localStream = stream;
+        if (stream && localVideo && callType === "video") {
+            localVideo.srcObject = stream;
+        }
+
+        if (!isHost) {
+            // Guest notifies host they arrived so host sends WebRTC offer
+            sendCallSignal({ type: "call-ready", from: displayName });
+        }
+    };
+
+    socket.onmessage = async (event) => {
+        try {
+            const payload = JSON.parse(event.data);
+            if (payload.type === "call-ready" && isHost) {
+                callState.contact.name = payload.from || "Guest";
+                callState.status = "calling";
+                callState.statusNote = `${callState.contact.name} joined — connecting...`;
+                renderCallOverlay();
+
+                const pc = createPeerConnection();
+                callState.peerConnection = pc;
+                if (pc && callState.localStream) {
+                    callState.localStream.getTracks().forEach(t => pc.addTrack(t, callState.localStream));
+                    await applyBitrateCaps(pc, lowDataMode);
+                }
+                if (pc) {
+                    const offer = await pc.createOffer({
+                        offerToReceiveAudio: true,
+                        offerToReceiveVideo: callType === "video"
+                    });
+                    const optimizedOffer = { type: offer.type, sdp: optimizeSdpForLowData(offer.sdp, lowDataMode) };
+                    await pc.setLocalDescription(optimizedOffer);
+                    sendCallSignal({ type: "call-offer", callType, lowData: lowDataMode, sdp: optimizedOffer });
+                }
+            } else if (payload.type === "call-offer" && !isHost) {
+                callState.contact.name = payload.from || hostName || "Host";
+                const pc = createPeerConnection();
+                callState.peerConnection = pc;
+                if (pc && callState.localStream) {
+                    callState.localStream.getTracks().forEach(t => pc.addTrack(t, callState.localStream));
+                    await applyBitrateCaps(pc, lowDataMode);
+                }
+                if (pc && payload.sdp) {
+                    await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+                    const answer = await pc.createAnswer();
+                    const optimizedAnswer = { type: answer.type, sdp: optimizeSdpForLowData(answer.sdp, lowDataMode) };
+                    await pc.setLocalDescription(optimizedAnswer);
+                    sendCallSignal({ type: "call-answer", sdp: optimizedAnswer });
+                    callState.status = "connected";
+                    callState.statusNote = "";
+                    startCallTimer();
+                    renderCallOverlay();
+                }
+            } else if (payload.type === "call-answer") {
+                await handleRemoteAnswer(payload);
+            } else if (payload.type === "call-ice") {
+                await handleRemoteIce(payload);
+            } else if (payload.type === "call-end") {
+                endCall({ notifyPeer: false, logStatus: "completed" });
+            }
+        } catch (err) {
+            console.warn("Call link signaling error:", err);
+        }
+    };
+}
+
+async function handleIncomingOffer(payload) {
+    if (callState.status !== "idle") {
+        // Busy on another call
+        if (userSignalSocket && userSignalSocket.readyState === WebSocket.OPEN && payload.from_phone) {
+            userSignalSocket.send(
+                JSON.stringify({ type: "call-reject", reason: "busy", to_phone: payload.from_phone })
+            );
+        }
         return;
     }
 
+    const callerPhone = payload.from_phone || "";
+    const matchingContact = contacts.find(
+        c => c.phone === callerPhone || c.room_slug === payload.room_slug
+    );
+    const peerContact = matchingContact || {
+        name: payload.from || callerPhone || "Incoming Caller",
+        phone: callerPhone,
+        room_slug: payload.room_slug || ""
+    };
+
+    if (typeof payload.lowData === "boolean") {
+        lowDataMode = payload.lowData;
+        updateLowDataUI();
+    }
+
     callState.status = "incoming";
+    callState.mode = "contact";
     callState.type = payload.callType === "video" ? "video" : "audio";
-    callState.contact = contact;
+    callState.contact = peerContact;
     callState.incomingOffer = payload.sdp;
     callState.isOutgoing = false;
     callState.muted = false;
     callState.cameraOff = false;
+    callState.minimized = false;
+    callState.statusNote = "";
 
-    renderCallPanel();
-    startRingingSound();
+    renderCallOverlay();
+    startRingingSound(true);
+    showBrowserIncomingCallNotification(peerContact.name, callState.type);
 }
 
 async function acceptIncomingCall() {
@@ -1326,14 +2059,19 @@ async function acceptIncomingCall() {
 
     if (pc && stream) {
         stream.getTracks().forEach(track => pc.addTrack(track, stream));
+        await applyBitrateCaps(pc, lowDataMode);
     }
 
     if (pc && callState.incomingOffer) {
         try {
             await pc.setRemoteDescription(new RTCSessionDescription(callState.incomingOffer));
             const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            sendSignal({ type: "call-answer", sdp: answer });
+            const optimizedAnswer = {
+                type: answer.type,
+                sdp: optimizeSdpForLowData(answer.sdp, lowDataMode)
+            };
+            await pc.setLocalDescription(optimizedAnswer);
+            sendCallSignal({ type: "call-answer", sdp: optimizedAnswer });
         } catch (err) {
             console.warn("WebRTC answer error:", err);
         }
@@ -1342,12 +2080,13 @@ async function acceptIncomingCall() {
     callState.status = "connected";
     callState.incomingOffer = null;
     startCallTimer();
-    renderCallPanel();
+    startDataStatsMonitor();
+    renderCallOverlay();
 }
 
 function declineIncomingCall() {
     if (callState.status !== "incoming") return;
-    sendSignal({ type: "call-reject", reason: "declined" });
+    sendCallSignal({ type: "call-reject", reason: "declined" });
     endCall({ notifyPeer: false, logStatus: "declined" });
 }
 
@@ -1357,7 +2096,10 @@ async function handleRemoteAnswer(payload) {
         await callState.peerConnection.setRemoteDescription(new RTCSessionDescription(payload.sdp));
         stopRingingSound();
         callState.status = "connected";
-        renderCallPanel();
+        callState.statusNote = "";
+        if (!callState.timerInterval) startCallTimer();
+        await applyBitrateCaps(callState.peerConnection, lowDataMode);
+        renderCallOverlay();
     } catch (err) {
         console.warn("Failed setting remote answer:", err);
     }
@@ -1379,7 +2121,7 @@ function toggleMuteCall() {
             t.enabled = !callState.muted;
         });
     }
-    renderCallPanel();
+    renderCallOverlay();
 }
 
 function toggleCameraCall() {
@@ -1389,11 +2131,11 @@ function toggleCameraCall() {
             t.enabled = !callState.cameraOff;
         });
     }
-    renderCallPanel();
+    renderCallOverlay();
 }
 
-async function recordCallHistory(contact, callType, status, durationSeconds) {
-    if (!contact) return;
+async function recordCallHistory(contact, callType, status, durationSeconds, bytesUsed) {
+    if (!contact || callState.mode === "link" || !contact.phone) return;
 
     const entry = {
         id: Date.now(),
@@ -1410,9 +2152,7 @@ async function recordCallHistory(contact, callType, status, durationSeconds) {
 
     callHistory.unshift(entry);
     saveCallHistoryCache();
-    if (activeSidebarTab === "calls") {
-        renderCallHistoryList();
-    }
+    if (activeSidebarTab === "calls") renderCallHistoryList();
 
     if (navigator.onLine && authToken) {
         try {
@@ -1438,31 +2178,33 @@ async function recordCallHistory(contact, callType, status, durationSeconds) {
         }
     }
 
-    // Also add a call event pill to the conversation feed
     const label = callType === "video" ? "Video call" : "Voice call";
+    const dataNote = bytesUsed > 0 ? ` (${formatBytesToMB(bytesUsed)})` : "";
     const summary =
         status === "declined"
             ? `${label} declined`
             : durationSeconds > 0
-                ? `${label} · ${formatDuration(durationSeconds)}`
+                ? `${label} · ${formatDuration(durationSeconds)}${dataNote}`
                 : `${label} ended`;
 
-    const callEventMsg = {
-        client_id: createClientId(),
-        room_slug: contact.room_slug,
-        sender: currentUser,
-        content: summary,
-        msg_type: "call",
-        created_at: new Date().toISOString(),
-        status: "sent"
-    };
-    mergeMessageIntoRoom(contact.room_slug, callEventMsg);
+    if (contact.room_slug) {
+        const callEventMsg = {
+            client_id: createClientId(),
+            room_slug: contact.room_slug,
+            sender: currentUser,
+            content: summary,
+            msg_type: "call",
+            created_at: new Date().toISOString(),
+            status: "sent"
+        };
+        mergeMessageIntoRoom(contact.room_slug, callEventMsg);
 
-    if (navigator.onLine && authToken && callState.isOutgoing) {
-        try {
-            await sendMessageToServer(callEventMsg);
-        } catch (err) {
-            // Keep locally in feed
+        if (navigator.onLine && authToken && callState.isOutgoing) {
+            try {
+                await sendMessageToServer(callEventMsg);
+            } catch (err) {
+                // Keep locally
+            }
         }
     }
 }
@@ -1473,14 +2215,23 @@ function endCall({ notifyPeer = true, logStatus = "completed" } = {}) {
     const contact = callState.contact;
     const callType = callState.type;
     const duration = callState.seconds;
+    const bytesUsed = callState.bytesUsed;
     const wasOutgoing = callState.isOutgoing;
+    const wasLink = callState.mode === "link";
 
     if (notifyPeer) {
-        sendSignal({ type: "call-end" });
+        sendCallSignal({ type: "call-end" });
     }
 
     stopRingingSound();
     stopCallTimer();
+    stopDataStatsMonitor();
+
+    if (linkCallSocket) {
+        linkCallSocket.onclose = null;
+        linkCallSocket.close();
+        linkCallSocket = null;
+    }
 
     if (callState.peerConnection) {
         callState.peerConnection.onconnectionstatechange = null;
@@ -1498,34 +2249,58 @@ function endCall({ notifyPeer = true, logStatus = "completed" } = {}) {
     if (remoteAudio) remoteAudio.srcObject = null;
 
     callState.status = "idle";
+    callState.mode = "contact";
+    callState.linkCode = "";
     callState.contact = null;
     callState.incomingOffer = null;
     callState.seconds = 0;
+    callState.bytesUsed = 0;
     callState.muted = false;
     callState.cameraOff = false;
+    callState.minimized = false;
+    callState.statusNote = "";
 
-    renderCallPanel();
+    renderCallOverlay();
 
-    if (wasOutgoing || logStatus === "declined") {
+    if (!wasLink && (wasOutgoing || logStatus === "declined")) {
         const finalStatus = logStatus === "completed" && duration === 0 ? "cancelled" : logStatus;
-        recordCallHistory(contact, callType, finalStatus, duration);
+        recordCallHistory(contact, callType, finalStatus, duration, bytesUsed);
     }
 }
 
-if (voiceCallBtn) voiceCallBtn.addEventListener("click", () => startCall("audio"));
-if (videoCallBtn) videoCallBtn.addEventListener("click", () => startCall("video"));
-if (headerDisconnectBtn) {
-    headerDisconnectBtn.addEventListener("click", () => endCall({ notifyPeer: true, logStatus: "completed" }));
-}
-if (disconnectCallBtn) {
-    disconnectCallBtn.addEventListener("click", () => endCall({ notifyPeer: true, logStatus: "completed" }));
-}
+if (voiceCallBtn) voiceCallBtn.addEventListener("click", () => startContactCall("audio"));
+if (videoCallBtn) videoCallBtn.addEventListener("click", () => startContactCall("video"));
+if (headerDisconnectBtn) headerDisconnectBtn.addEventListener("click", () => endCall({ notifyPeer: true }));
+if (disconnectCallBtn) disconnectCallBtn.addEventListener("click", () => endCall({ notifyPeer: true }));
+if (miniDisconnectBtn) miniDisconnectBtn.addEventListener("click", () => endCall({ notifyPeer: true }));
 if (acceptCallBtn) acceptCallBtn.addEventListener("click", acceptIncomingCall);
 if (declineCallBtn) declineCallBtn.addEventListener("click", declineIncomingCall);
 if (muteCallBtn) muteCallBtn.addEventListener("click", toggleMuteCall);
 if (cameraCallBtn) cameraCallBtn.addEventListener("click", toggleCameraCall);
 
-/* ========== 10. REPLY, DELETE & EMOJI PICKER ========== */
+if (callLowDataBtn) {
+    callLowDataBtn.addEventListener("click", () => {
+        lowDataMode = !lowDataMode;
+        localStorage.setItem(STORAGE_KEYS.lowData, String(lowDataMode));
+        updateLowDataUI();
+    });
+}
+
+if (minimizeCallBtn) {
+    minimizeCallBtn.addEventListener("click", () => {
+        callState.minimized = true;
+        renderCallOverlay();
+    });
+}
+
+if (expandCallBtn) {
+    expandCallBtn.addEventListener("click", () => {
+        callState.minimized = false;
+        renderCallOverlay();
+    });
+}
+
+/* ========== 12. REPLY, DELETE & EMOJI PICKER ========== */
 
 function setReplyTarget(msg) {
     replyingTo = { sender: msg.sender, content: msg.content };
@@ -1540,9 +2315,7 @@ function clearReplyTarget() {
     if (replyPreviewEl) replyPreviewEl.classList.add("hidden");
 }
 
-if (cancelReplyBtn) {
-    cancelReplyBtn.addEventListener("click", clearReplyTarget);
-}
+if (cancelReplyBtn) cancelReplyBtn.addEventListener("click", clearReplyTarget);
 
 function buildEmojiPicker() {
     if (!emojiPickerEl) return;
@@ -1604,7 +2377,7 @@ async function deleteMessage(roomSlug, msg) {
     }
 }
 
-/* ========== 11. RENDERING MESSAGES ========== */
+/* ========== 13. RENDERING MESSAGES ========== */
 
 function renderMessages(roomSlug) {
     if (!messagesContainer || !roomSlug) return;
@@ -1662,7 +2435,6 @@ function buildMessageElement(msg, roomSlug) {
     const bubble = document.createElement("div");
     bubble.className = "message-bubble";
 
-    // Hover action bar (Reply & Delete)
     const actions = document.createElement("div");
     actions.className = "message-actions";
 
@@ -1752,13 +2524,11 @@ function mergeMessageIntoRoom(roomSlug, incomingMsg) {
     }
 
     saveRoomMessages(roomSlug, existing);
-    if (roomSlug === activeRoomSlug) {
-        renderMessages(roomSlug);
-    }
+    if (roomSlug === activeRoomSlug) renderMessages(roomSlug);
     renderSidebar();
 }
 
-/* ========== 12. FASTAPI + POSTGRESQL REST & OFFLINE SYNC ========== */
+/* ========== 14. FASTAPI + POSTGRESQL REST & OFFLINE SYNC ========== */
 
 async function fetchContactsFromServer() {
     if (!navigator.onLine || !authToken) return;
@@ -1767,8 +2537,7 @@ async function fetchContactsFromServer() {
             headers: getAuthHeaders()
         });
         if (!response.ok) return;
-        const serverContacts = await response.json();
-        contacts = serverContacts;
+        contacts = await response.json();
         saveContactsCache();
         updateConnectionUI(true);
     } catch (err) {
@@ -1786,7 +2555,7 @@ async function fetchCallHistoryFromServer() {
         callHistory = await response.json();
         saveCallHistoryCache();
     } catch (err) {
-        // Use local cache
+        // Use cache
     }
 }
 
@@ -1812,9 +2581,7 @@ async function fetchRoomMessages(roomSlug) {
         saveRoomMessages(roomSlug, merged);
         updateConnectionUI(true);
 
-        if (roomSlug === activeRoomSlug) {
-            renderMessages(roomSlug);
-        }
+        if (roomSlug === activeRoomSlug) renderMessages(roomSlug);
         renderSidebar();
     } catch (error) {
         updateConnectionUI(false);
@@ -1834,9 +2601,7 @@ async function sendMessageToServer(msg) {
             msg_type: msg.msg_type || "text"
         })
     });
-    if (!response.ok) {
-        throw new Error(`HTTP error: ${response.status}`);
-    }
+    if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
     return await response.json();
 }
 
@@ -1869,7 +2634,72 @@ async function syncPendingQueue() {
     }
 }
 
-/* ========== 13. REAL-TIME WEBSOCKETS (CHAT, PRESENCE & CALL SIGNALING) ========== */
+/* ========== 15. REAL-TIME WEBSOCKETS (GLOBAL USER RINGING + ROOM CHAT) ========== */
+
+function disconnectUserSignalSocket() {
+    if (userSignalReconnectTimer) {
+        clearTimeout(userSignalReconnectTimer);
+        userSignalReconnectTimer = null;
+    }
+    if (userSignalSocket) {
+        userSignalSocket.onclose = null;
+        userSignalSocket.close();
+        userSignalSocket = null;
+    }
+}
+
+function connectUserSignalWebSocket() {
+    disconnectUserSignalSocket();
+    if (!navigator.onLine || !authToken) return;
+
+    try {
+        const wsUrl = `${WS_BASE_URL}/ws/user?token=${encodeURIComponent(authToken)}`;
+        const socket = new WebSocket(wsUrl);
+        userSignalSocket = socket;
+
+        socket.onopen = () => {
+            updateConnectionUI(true);
+        };
+
+        socket.onmessage = (event) => {
+            try {
+                const payload = JSON.parse(event.data);
+                if (payload.type === "call-offer") {
+                    handleIncomingOffer(payload);
+                } else if (payload.type === "call-ringing") {
+                    if (callState.status === "calling") {
+                        callState.status = "ringing";
+                        callState.statusNote = "";
+                        renderCallOverlay();
+                    }
+                } else if (payload.type === "call-offline") {
+                    if (callState.status === "calling") {
+                        callState.statusNote = "Contact offline · Waiting (push alert sent)";
+                        renderCallOverlay();
+                    }
+                } else if (payload.type === "call-answer") {
+                    handleRemoteAnswer(payload);
+                } else if (payload.type === "call-ice") {
+                    handleRemoteIce(payload);
+                } else if (payload.type === "call-reject") {
+                    endCall({ notifyPeer: false, logStatus: "declined" });
+                } else if (payload.type === "call-end") {
+                    endCall({ notifyPeer: false, logStatus: "completed" });
+                }
+            } catch (err) {
+                console.error("Invalid user signal message:", err);
+            }
+        };
+
+        socket.onclose = () => {
+            if (navigator.onLine && authToken) {
+                userSignalReconnectTimer = setTimeout(connectUserSignalWebSocket, 4000);
+            }
+        };
+    } catch (err) {
+        // Ignore
+    }
+}
 
 function disconnectActiveSocket() {
     if (reconnectTimer) {
@@ -1883,7 +2713,7 @@ function disconnectActiveSocket() {
     }
 }
 
-function connectWebSocket(roomSlug) {
+function connectRoomWebSocket(roomSlug) {
     disconnectActiveSocket();
     if (!navigator.onLine || !currentUser || !roomSlug) return;
 
@@ -1928,14 +2758,12 @@ function connectWebSocket(roomSlug) {
             }
         };
 
-        socket.onerror = () => {
-            updateConnectionUI(false);
-        };
+        socket.onerror = () => updateConnectionUI(false);
 
         socket.onclose = () => {
             updateConnectionUI(false);
             if (navigator.onLine && activeRoomSlug === roomSlug) {
-                reconnectTimer = setTimeout(() => connectWebSocket(activeRoomSlug), 4000);
+                reconnectTimer = setTimeout(() => connectRoomWebSocket(activeRoomSlug), 4000);
             }
         };
     } catch (err) {
@@ -1949,12 +2777,10 @@ function showTypingIndicator(username) {
     typingIndicatorEl.classList.remove("hidden");
 
     if (typingTimeout) clearTimeout(typingTimeout);
-    typingTimeout = setTimeout(() => {
-        typingIndicatorEl.classList.add("hidden");
-    }, 2200);
+    typingTimeout = setTimeout(() => typingIndicatorEl.classList.add("hidden"), 2200);
 }
 
-/* ========== 14. COMPOSER: SEND MESSAGE (ONLINE OR OFFLINE) ========== */
+/* ========== 16. COMPOSER: SEND MESSAGE (ONLINE OR OFFLINE) ========== */
 
 if (messageForm) {
     messageForm.addEventListener("submit", async (e) => {
@@ -2020,10 +2846,12 @@ if (messageInput) {
     });
 }
 
-/* ========== 15. ONLINE / OFFLINE EVENTS, SERVICE WORKER & INIT ========== */
+/* ========== 17. ONLINE / OFFLINE EVENTS, SERVICE WORKER & INIT ========== */
 
 async function bootstrapAuthenticatedApp() {
     loadUserScopedState();
+    await loadRtcConfigFromServer();
+    connectUserSignalWebSocket();
     await fetchContactsFromServer();
     await fetchCallHistoryFromServer();
 
@@ -2039,41 +2867,57 @@ async function bootstrapAuthenticatedApp() {
     }
 
     await syncPendingQueue();
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        subscribeToWebPush();
+    }
 }
 
 window.addEventListener("online", async () => {
+    await loadRtcConfigFromServer();
     if (!authToken) return;
+    connectUserSignalWebSocket();
     await fetchContactsFromServer();
     await fetchCallHistoryFromServer();
     await syncPendingQueue();
     if (activeRoomSlug) {
         await fetchRoomMessages(activeRoomSlug);
-        connectWebSocket(activeRoomSlug);
+        connectRoomWebSocket(activeRoomSlug);
     }
     renderSidebar();
 });
 
-window.addEventListener("offline", () => {
-    updateConnectionUI(false);
-});
+window.addEventListener("offline", () => updateConnectionUI(false));
 
 if ("serviceWorker" in navigator && window.location.protocol.startsWith("http")) {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
-}
-
-// Initial startup
-loadUserScopedState();
-updateUserUI();
-updatePendingBadge();
-renderWorkspaceState();
-renderSidebar();
-
-if (!currentUser || !authToken) {
-    openAuthModal("login");
-} else {
-    verifyStoredSession().then(() => {
-        if (authToken && currentUser) {
-            bootstrapAuthenticatedApp();
+    navigator.serviceWorker.register("sw.js").then((reg) => {
+        swRegistration = reg;
+        if (authToken && typeof Notification !== "undefined" && Notification.permission === "granted") {
+            subscribeToWebPush();
         }
-    });
+    }).catch(() => {});
 }
+
+// Startup flow: check if opened via a Free Call Link invite first!
+(async function initBioChat() {
+    loadUserScopedState();
+    updateUserUI();
+    updatePendingBadge();
+    renderWorkspaceState();
+    renderSidebar();
+    await loadRtcConfigFromServer();
+
+    const isGuestLink = await checkUrlForCallLinkInvite();
+    if (isGuestLink) {
+        // Let the guest join the free call without forcing registration
+        return;
+    }
+
+    if (!currentUser || !authToken) {
+        openAuthModal("login");
+    } else {
+        await verifyStoredSession();
+        if (authToken && currentUser) {
+            await bootstrapAuthenticatedApp();
+        }
+    }
+})();

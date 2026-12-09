@@ -3,7 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BioChat WebApp</title>
+    <meta name="theme-color" content="#2563EB">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>BioChat — Free Wi-Fi Calls &amp; Chat</title>
+    <link rel="manifest" href="manifest.json">
+    <link rel="icon" type="image/svg+xml" href="icon.svg">
     <link rel="stylesheet" href="style.css">
     <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
 </head>
@@ -28,11 +33,35 @@
                     <i class="ri-user-add-line"></i>
                     <span>Add</span>
                 </button>
+                <button type="button" id="call-link-btn" class="icon-btn" title="Create Free Call Link" aria-label="Create free call link">
+                    <i class="ri-link-m"></i>
+                </button>
+                <button type="button" id="notif-btn" class="icon-btn" title="Enable Call Notifications" aria-label="Enable notifications">
+                    <i class="ri-notification-3-line"></i>
+                </button>
+                <button type="button" id="install-app-btn" class="icon-btn hidden" title="Install BioChat App" aria-label="Install app">
+                    <i class="ri-download-2-line"></i>
+                </button>
                 <button type="button" id="theme-toggle-btn" class="icon-btn" title="Toggle Theme" aria-label="Toggle theme">
                     <i class="ri-moon-line"></i>
                 </button>
             </div>
         </header>
+
+        <!-- Low-Data Affordable Calling Bar -->
+        <div class="low-data-bar">
+            <div class="low-data-info">
+                <i class="ri-leaf-fill"></i>
+                <div>
+                    <span class="low-data-title">Low-Data Calls</span>
+                    <span id="low-data-desc" class="low-data-desc">~7 MB/hr · 16 kbps Opus + DTX</span>
+                </div>
+            </div>
+            <label class="toggle-switch" aria-label="Toggle low-data calling mode">
+                <input type="checkbox" id="low-data-toggle" checked>
+                <span class="toggle-slider"></span>
+            </label>
+        </div>
 
         <!-- Search Contacts -->
         <div class="sidebar-search">
@@ -59,7 +88,7 @@
                 <i class="ri-contacts-book-2-line"></i>
             </div>
             <h3>No contacts yet</h3>
-            <p>Add a contact to start talking or calling.</p>
+            <p>Add a contact to start talking or share a free call link.</p>
             <button type="button" id="sidebar-add-contact-btn" class="primary-btn compact-btn">
                 <i class="ri-user-add-line"></i> Add Contact
             </button>
@@ -88,6 +117,18 @@
 
     <!-- RIGHT WORKSPACE -->
     <main id="chat-main" class="chat-main">
+        <!-- Minimized Live Call Strip (When user minimizes full-screen call to chat) -->
+        <div id="call-mini-bar" class="call-mini-bar hidden">
+            <button type="button" id="expand-call-btn" class="call-mini-info">
+                <span class="mini-pulse-dot"></span>
+                <span id="call-mini-text">Voice call · 00:00</span>
+                <span class="call-mini-hint">Tap to return</span>
+            </button>
+            <button type="button" id="mini-disconnect-btn" class="call-mini-end" aria-label="Disconnect call">
+                <i class="ri-phone-off-fill"></i> Disconnect
+            </button>
+        </div>
+
         <!-- Empty State (Shown when no contact is added/selected) -->
         <section id="empty-chat-state" class="empty-chat-state">
             <div class="empty-chat-card">
@@ -95,10 +136,15 @@
                     <i class="ri-chat-voice-fill"></i>
                 </div>
                 <h2>Add a contact to start talking</h2>
-                <p>Save a contact by phone number to send real-time messages, reply, and place voice or video calls.</p>
-                <button type="button" id="empty-add-contact-btn" class="primary-btn empty-cta-btn">
-                    <i class="ri-user-add-line"></i> Add Contact
-                </button>
+                <p>Save a contact by phone number for free encrypted Wi-Fi calls, or share a one-tap Call Link with anyone — even if they don't have BioChat yet.</p>
+                <div class="empty-cta-group">
+                    <button type="button" id="empty-add-contact-btn" class="primary-btn empty-cta-btn">
+                        <i class="ri-user-add-line"></i> Add Contact
+                    </button>
+                    <button type="button" id="empty-call-link-btn" class="secondary-btn empty-cta-btn">
+                        <i class="ri-link-m"></i> Share Free Call Link
+                    </button>
+                </div>
             </div>
         </section>
 
@@ -121,11 +167,11 @@
                     <span id="pending-sync-badge" class="pending-badge hidden">
                         <i class="ri-time-line"></i> <span id="pending-count">0</span> queued
                     </span>
-                    <button type="button" id="voice-call-btn" class="call-header-btn call-btn" title="Voice Call" aria-label="Start voice call">
+                    <button type="button" id="voice-call-btn" class="call-header-btn call-btn" title="Free Wi-Fi Voice Call" aria-label="Start voice call">
                         <i class="ri-phone-fill"></i>
                         <span>Call</span>
                     </button>
-                    <button type="button" id="video-call-btn" class="icon-btn" title="Video Call" aria-label="Start video call">
+                    <button type="button" id="video-call-btn" class="icon-btn" title="Free Wi-Fi Video Call" aria-label="Start video call">
                         <i class="ri-vidicon-line"></i>
                     </button>
                     <button type="button" id="header-disconnect-btn" class="call-header-btn disconnect-btn" title="Disconnect Call" aria-label="Disconnect call" disabled>
@@ -137,55 +183,6 @@
                     </button>
                 </div>
             </header>
-
-            <!-- Live Voice / Video Call Panel -->
-            <section id="call-panel" class="call-panel hidden" aria-live="polite">
-                <div class="call-panel-top">
-                    <div class="call-peer-info">
-                        <div class="avatar call-avatar" id="call-peer-avatar">C</div>
-                        <div>
-                            <h3 id="call-peer-name">Contact</h3>
-                            <p id="call-status-text" class="call-status-text">Calling...</p>
-                        </div>
-                    </div>
-                    <div class="call-meta-right">
-                        <span id="call-type-badge" class="call-type-badge">
-                            <i class="ri-phone-line"></i> Voice
-                        </span>
-                        <span id="call-timer" class="call-timer">00:00</span>
-                    </div>
-                </div>
-
-                <!-- Video Streams (Visible for video calls) -->
-                <div id="call-video-stage" class="call-video-stage hidden">
-                    <video id="remote-video" autoplay playsinline></video>
-                    <video id="local-video" autoplay playsinline muted></video>
-                </div>
-                <audio id="remote-audio" autoplay></audio>
-
-                <!-- Incoming Call Controls -->
-                <div id="incoming-call-controls" class="call-controls hidden">
-                    <button type="button" id="accept-call-btn" class="call-ctrl-btn accept">
-                        <i class="ri-phone-fill"></i> Answer
-                    </button>
-                    <button type="button" id="decline-call-btn" class="call-ctrl-btn danger">
-                        <i class="ri-phone-off-fill"></i> Decline
-                    </button>
-                </div>
-
-                <!-- Active / Outgoing Call Controls -->
-                <div id="active-call-controls" class="call-controls">
-                    <button type="button" id="mute-call-btn" class="call-ctrl-btn neutral" title="Mute microphone">
-                        <i class="ri-mic-line"></i> <span>Mute</span>
-                    </button>
-                    <button type="button" id="camera-call-btn" class="call-ctrl-btn neutral hidden" title="Toggle camera">
-                        <i class="ri-vidicon-line"></i> <span>Camera</span>
-                    </button>
-                    <button type="button" id="disconnect-call-btn" class="call-ctrl-btn danger" title="Disconnect call">
-                        <i class="ri-phone-off-fill"></i> <span>Disconnect</span>
-                    </button>
-                </div>
-            </section>
 
             <!-- Scrollable Messages Feed -->
             <section id="messages-container" class="messages-container" aria-live="polite"></section>
@@ -229,7 +226,162 @@
     </main>
 </div>
 
-<!-- 3. Add Contact Modal -->
+<!-- 3. Iconic WhatsApp-Style Full-Screen Call Overlay (Rings from ANY screen!) -->
+<div id="call-overlay" class="call-overlay hidden" role="dialog" aria-modal="true" aria-label="BioChat Call Screen">
+    <div class="call-overlay-bg"></div>
+
+    <!-- Video Background Layer (Shown for Video Calls) -->
+    <div id="call-video-stage" class="call-video-stage hidden">
+        <video id="remote-video" autoplay playsinline></video>
+        <video id="local-video" autoplay playsinline muted></video>
+    </div>
+    <audio id="remote-audio" autoplay></audio>
+
+    <div class="call-overlay-content">
+        <!-- Top Security & Data Bar -->
+        <div class="call-overlay-top">
+            <button type="button" id="minimize-call-btn" class="call-icon-ghost" title="Minimize to chat" aria-label="Minimize call">
+                <i class="ri-arrow-down-s-line"></i>
+            </button>
+            <div class="call-e2e-pill">
+                <i class="ri-lock-2-fill"></i>
+                <span>End-to-end encrypted</span>
+            </div>
+            <span id="call-type-badge" class="call-type-badge">
+                <i class="ri-leaf-fill"></i> Low Data
+            </span>
+        </div>
+
+        <!-- Center Caller Identity, Pulse Ring & Live Data Meter -->
+        <div id="call-voice-stage" class="call-voice-stage">
+            <div class="call-avatar-rings">
+                <div class="avatar call-hero-avatar" id="call-peer-avatar">C</div>
+            </div>
+            <h2 id="call-peer-name" class="call-hero-name">Contact</h2>
+            <p id="call-peer-phone" class="call-hero-phone"></p>
+            <p id="call-status-text" class="call-hero-status">Calling...</p>
+            <div id="call-timer" class="call-hero-timer">00:00</div>
+            <div id="call-data-stats" class="call-data-stats">
+                <i class="ri-signal-wifi-fill"></i>
+                <span>Low-Data Opus (16 kbps) · 0.00 MB used</span>
+            </div>
+        </div>
+
+        <!-- Bottom Action Dock -->
+        <div class="call-overlay-bottom">
+            <!-- Incoming Call Controls -->
+            <div id="incoming-call-controls" class="call-dock hidden">
+                <div class="call-dock-item">
+                    <button type="button" id="decline-call-btn" class="call-round-btn danger" aria-label="Decline call">
+                        <i class="ri-phone-off-fill"></i>
+                    </button>
+                    <span>Decline</span>
+                </div>
+                <div class="call-dock-item">
+                    <button type="button" id="accept-call-btn" class="call-round-btn accept pulse-accept" aria-label="Answer call">
+                        <i class="ri-phone-fill"></i>
+                    </button>
+                    <span>Accept</span>
+                </div>
+            </div>
+
+            <!-- Active / Outgoing Call Controls -->
+            <div id="active-call-controls" class="call-dock">
+                <div class="call-dock-item">
+                    <button type="button" id="call-low-data-btn" class="call-round-btn neutral active-leaf" title="Toggle low-data mode" aria-label="Toggle low-data mode">
+                        <i class="ri-leaf-fill"></i>
+                    </button>
+                    <span id="call-low-data-label">Low Data</span>
+                </div>
+                <div class="call-dock-item">
+                    <button type="button" id="mute-call-btn" class="call-round-btn neutral" title="Mute microphone" aria-label="Mute microphone">
+                        <i class="ri-mic-line"></i>
+                    </button>
+                    <span id="mute-call-label">Mute</span>
+                </div>
+                <div id="camera-call-wrap" class="call-dock-item hidden">
+                    <button type="button" id="camera-call-btn" class="call-round-btn neutral" title="Toggle camera" aria-label="Toggle camera">
+                        <i class="ri-vidicon-line"></i>
+                    </button>
+                    <span id="camera-call-label">Camera</span>
+                </div>
+                <div class="call-dock-item">
+                    <button type="button" id="disconnect-call-btn" class="call-round-btn danger" title="Disconnect call" aria-label="Disconnect call">
+                        <i class="ri-phone-off-fill"></i>
+                    </button>
+                    <span>Disconnect</span>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 4. Share Free Call Link Modal -->
+<div id="call-link-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="call-link-title">
+    <div class="modal-card">
+        <div class="modal-brand">
+            <i class="ri-link-m"></i>
+            <h2 id="call-link-title">Free Wi-Fi Call Link</h2>
+        </div>
+        <p class="modal-subtitle">Anyone with this link can join a free encrypted call in their browser — no BioChat account needed.</p>
+
+        <div id="call-link-error" class="auth-error hidden" role="alert"></div>
+
+        <div class="call-link-options">
+            <button type="button" class="link-type-btn active" data-link-type="audio">
+                <i class="ri-phone-fill"></i> Voice Call
+            </button>
+            <button type="button" class="link-type-btn" data-link-type="video">
+                <i class="ri-vidicon-fill"></i> Video Call
+            </button>
+        </div>
+
+        <div id="call-link-result" class="call-link-result hidden">
+            <input type="text" id="generated-call-link-input" readonly>
+            <div class="modal-actions-row">
+                <button type="button" id="copy-call-link-btn" class="secondary-btn">
+                    <i class="ri-file-copy-line"></i> Copy Link
+                </button>
+                <button type="button" id="share-call-link-btn" class="secondary-btn">
+                    <i class="ri-share-forward-line"></i> Share
+                </button>
+            </div>
+            <button type="button" id="join-created-link-btn" class="primary-btn">
+                <i class="ri-phone-fill"></i> Enter Call Room &amp; Wait
+            </button>
+        </div>
+
+        <div class="modal-actions-row" style="margin-top: 10px;">
+            <button type="button" id="close-call-link-btn" class="secondary-btn">Close</button>
+            <button type="button" id="generate-call-link-btn" class="primary-btn">Generate Link</button>
+        </div>
+    </div>
+</div>
+
+<!-- 5. Guest Join Call Link Lobby Modal (For people without a BioChat account) -->
+<div id="guest-join-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="guest-join-title">
+    <div class="modal-card">
+        <div class="modal-brand">
+            <i class="ri-phone-fill"></i>
+            <h2 id="guest-join-title">Free BioChat Call Invite</h2>
+        </div>
+        <p id="guest-join-subtitle" class="modal-subtitle">Loading call invite...</p>
+        <div id="guest-join-error" class="auth-error hidden" role="alert"></div>
+        <form id="guest-join-form" class="modal-form">
+            <div class="auth-field">
+                <div class="input-with-icon">
+                    <i class="ri-user-3-line"></i>
+                    <input type="text" id="guest-name-input" placeholder="Your name (optional)" maxlength="24">
+                </div>
+            </div>
+            <button type="submit" id="guest-join-btn" class="primary-btn">
+                <i class="ri-phone-fill"></i> Join Free Call
+            </button>
+        </form>
+    </div>
+</div>
+
+<!-- 6. Add Contact Modal -->
 <div id="add-contact-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="add-contact-title">
     <div class="modal-card">
         <div class="modal-brand">
@@ -274,7 +426,7 @@
     </div>
 </div>
 
-<!-- 4. Contact Info Modal -->
+<!-- 7. Contact Info Modal -->
 <div id="contact-info-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="contact-info-name">
     <div class="modal-card">
         <div class="modal-brand">
@@ -288,10 +440,10 @@
         </div>
         <div class="contact-info-actions">
             <button type="button" id="info-voice-call-btn" class="primary-btn">
-                <i class="ri-phone-fill"></i> Voice Call
+                <i class="ri-phone-fill"></i> Free Wi-Fi Voice Call
             </button>
             <button type="button" id="info-video-call-btn" class="secondary-btn">
-                <i class="ri-vidicon-fill"></i> Video Call
+                <i class="ri-vidicon-fill"></i> Free Wi-Fi Video Call
             </button>
             <button type="button" id="delete-contact-btn" class="danger-outline-btn">
                 <i class="ri-delete-bin-line"></i> Remove Contact
@@ -301,7 +453,7 @@
     </div>
 </div>
 
-<!-- 5. Phone Login / Registration Modal -->
+<!-- 8. Phone Login / Registration Modal -->
 <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
     <div class="modal-card">
         <div class="modal-brand">
