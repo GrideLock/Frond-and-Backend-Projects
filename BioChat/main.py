@@ -239,18 +239,17 @@ def ensure_message_columns() -> None:
         ("reply_to_content", "TEXT"),
         ("msg_type", "VARCHAR(32) DEFAULT 'text'"),
     )
-    with engine.begin() as conn:
-        dialect = conn.dialect.name
-        for col_name, col_type in columns:
-            try:
-                if dialect == "postgresql":
+    for col_name, col_type in columns:
+        try:
+            with engine.begin() as conn:
+                if conn.dialect.name == "postgresql":
                     conn.execute(
                         text(f"ALTER TABLE chatmessage ADD COLUMN IF NOT EXISTS {col_name} {col_type}")
                     )
                 else:
                     conn.execute(text(f"ALTER TABLE chatmessage ADD COLUMN {col_name} {col_type}"))
-            except Exception:
-                pass
+        except Exception:
+            pass
 
 
 @asynccontextmanager
