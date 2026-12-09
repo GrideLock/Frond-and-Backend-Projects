@@ -16,7 +16,7 @@
 
 <!-- 2. Main Split-Screen App Shell -->
 <div class="chat-app">
-    <!-- LEFT SIDEBAR: Rooms & Contacts -->
+    <!-- LEFT SIDEBAR: Contacts & Calls -->
     <aside id="sidebar" class="sidebar">
         <header class="sidebar-header">
             <div class="brand">
@@ -24,8 +24,9 @@
                 <h1>BioChat</h1>
             </div>
             <div class="sidebar-actions">
-                <button type="button" id="new-room-btn" class="icon-btn" title="New Room" aria-label="Create new room">
-                    <i class="ri-add-circle-line"></i>
+                <button type="button" id="add-contact-btn" class="add-contact-pill" title="Add Contact" aria-label="Add contact">
+                    <i class="ri-user-add-line"></i>
+                    <span>Add</span>
                 </button>
                 <button type="button" id="theme-toggle-btn" class="icon-btn" title="Toggle Theme" aria-label="Toggle theme">
                     <i class="ri-moon-line"></i>
@@ -33,55 +34,39 @@
             </div>
         </header>
 
-        <!-- Search Rooms / Messages -->
+        <!-- Search Contacts -->
         <div class="sidebar-search">
             <i class="ri-search-line"></i>
-            <input type="text" id="chat-search-input" placeholder="Search rooms or contacts...">
+            <input type="text" id="chat-search-input" placeholder="Search contacts or phone...">
         </div>
 
-        <!-- Filter Tabs -->
+        <!-- Sidebar Tabs: Chats & Call History -->
         <div class="sidebar-tabs">
-            <button type="button" class="sidebar-tab active" data-filter="all">All</button>
-            <button type="button" class="sidebar-tab" data-filter="rooms">Rooms</button>
-            <button type="button" class="sidebar-tab" data-filter="direct">Direct</button>
+            <button type="button" class="sidebar-tab active" data-tab="chats">
+                <i class="ri-chat-3-line"></i> Chats
+            </button>
+            <button type="button" class="sidebar-tab" data-tab="calls">
+                <i class="ri-phone-line"></i> Calls
+            </button>
         </div>
 
-        <!-- Conversation List -->
-        <ul id="chat-list" class="chat-list">
-            <li class="chat-item active" data-room="general">
-                <div class="avatar">
-                    <i class="ri-hashtag"></i>
-                    <span class="status-dot online"></span>
-                </div>
-                <div class="chat-item-info">
-                    <div class="chat-item-top">
-                        <span class="chat-name">General Lounge</span>
-                        <span class="chat-time">Now</span>
-                    </div>
-                    <div class="chat-item-bottom">
-                        <p class="chat-preview">Welcome to BioChat!</p>
-                        <span class="unread-badge hidden">0</span>
-                    </div>
-                </div>
-            </li>
+        <!-- Contacts List -->
+        <ul id="chat-list" class="chat-list"></ul>
 
-            <li class="chat-item" data-room="developers">
-                <div class="avatar">
-                    <i class="ri-code-s-slash-line"></i>
-                    <span class="status-dot online"></span>
-                </div>
-                <div class="chat-item-info">
-                    <div class="chat-item-top">
-                        <span class="chat-name">Dev &amp; FastAPI</span>
-                        <span class="chat-time">Today</span>
-                    </div>
-                    <div class="chat-item-bottom">
-                        <p class="chat-preview">Share code and project ideas</p>
-                        <span class="unread-badge hidden">0</span>
-                    </div>
-                </div>
-            </li>
-        </ul>
+        <!-- Sidebar Empty State (Shown when no contacts exist) -->
+        <div id="sidebar-empty-state" class="sidebar-empty hidden">
+            <div class="empty-icon-circle">
+                <i class="ri-contacts-book-2-line"></i>
+            </div>
+            <h3>No contacts yet</h3>
+            <p>Add a contact to start talking or calling.</p>
+            <button type="button" id="sidebar-add-contact-btn" class="primary-btn compact-btn">
+                <i class="ri-user-add-line"></i> Add Contact
+            </button>
+        </div>
+
+        <!-- Recent Call History List -->
+        <ul id="call-history-list" class="chat-list hidden"></ul>
 
         <!-- Logged-In User Footer -->
         <footer class="sidebar-footer">
@@ -101,86 +86,222 @@
         </footer>
     </aside>
 
-    <!-- RIGHT WORKSPACE: Active Conversation -->
+    <!-- RIGHT WORKSPACE -->
     <main id="chat-main" class="chat-main">
-        <!-- Active Chat Header -->
-        <header class="chat-header">
-            <div class="chat-header-left">
-                <button type="button" id="mobile-back-btn" class="icon-btn mobile-only" aria-label="Back to chats">
-                    <i class="ri-arrow-left-line"></i>
+        <!-- Empty State (Shown when no contact is added/selected) -->
+        <section id="empty-chat-state" class="empty-chat-state">
+            <div class="empty-chat-card">
+                <div class="empty-chat-icon">
+                    <i class="ri-chat-voice-fill"></i>
+                </div>
+                <h2>Add a contact to start talking</h2>
+                <p>Save a contact by phone number to send real-time messages, reply, and place voice or video calls.</p>
+                <button type="button" id="empty-add-contact-btn" class="primary-btn empty-cta-btn">
+                    <i class="ri-user-add-line"></i> Add Contact
                 </button>
-                <div class="avatar" id="active-room-avatar">
-                    <i class="ri-hashtag"></i>
-                </div>
-                <div class="active-chat-meta">
-                    <h2 id="active-room-name">General Lounge</h2>
-                    <p id="active-room-status" class="room-status">Connected &middot; Real-time sync</p>
-                </div>
-            </div>
-
-            <div class="chat-header-actions">
-                <span id="pending-sync-badge" class="pending-badge hidden">
-                    <i class="ri-time-line"></i> <span id="pending-count">0</span> queued
-                </span>
-                <button type="button" id="room-info-btn" class="icon-btn" title="Room Info" aria-label="Room info">
-                    <i class="ri-information-line"></i>
-                </button>
-            </div>
-        </header>
-
-        <!-- Scrollable Messages Feed -->
-        <section id="messages-container" class="messages-container" aria-live="polite">
-            <div class="date-divider"><span>Today</span></div>
-
-            <!-- Sample Incoming Message -->
-            <div class="message incoming">
-                <div class="avatar small">B</div>
-                <div class="message-bubble">
-                    <span class="message-sender">BioChat Bot</span>
-                    <p class="message-text">Welcome to BioChat! Messages sync live online and queue automatically when offline.</p>
-                    <div class="message-meta">
-                        <span class="message-time">19:20</span>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Sample Outgoing Message (with delivery status icon) -->
-            <div class="message outgoing">
-                <div class="message-bubble">
-                    <p class="message-text">Awesome! Ready to start chatting.</p>
-                    <div class="message-meta">
-                        <span class="message-time">19:21</span>
-                        <i class="ri-check-double-line status-icon sent" title="Delivered"></i>
-                    </div>
-                </div>
             </div>
         </section>
 
-        <!-- Live Typing Indicator -->
-        <div id="typing-indicator" class="typing-indicator hidden">
-            <span id="typing-text">Someone is typing...</span>
-        </div>
+        <!-- Active Conversation Workspace (Shown when a contact is selected) -->
+        <div id="active-chat-view" class="active-chat-view hidden">
+            <!-- Active Chat Header -->
+            <header class="chat-header">
+                <div class="chat-header-left">
+                    <button type="button" id="mobile-back-btn" class="icon-btn mobile-only" aria-label="Back to contacts">
+                        <i class="ri-arrow-left-line"></i>
+                    </button>
+                    <div class="avatar" id="active-room-avatar">C</div>
+                    <div class="active-chat-meta">
+                        <h2 id="active-room-name">Contact</h2>
+                        <p id="active-room-status" class="room-status">Offline cache</p>
+                    </div>
+                </div>
 
-        <!-- Bottom Message Input Composer -->
-        <form id="message-form" class="message-composer">
-            <button type="button" id="emoji-btn" class="icon-btn" title="Emoji" aria-label="Insert emoji">
-                <i class="ri-emotion-happy-line"></i>
-            </button>
-            <input
-                type="text"
-                id="message-input"
-                placeholder="Type a message..."
-                autocomplete="off"
-                required
-            >
-            <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">
-                <i class="ri-send-plane-2-fill"></i>
-            </button>
-        </form>
+                <div class="chat-header-actions">
+                    <span id="pending-sync-badge" class="pending-badge hidden">
+                        <i class="ri-time-line"></i> <span id="pending-count">0</span> queued
+                    </span>
+                    <button type="button" id="voice-call-btn" class="call-header-btn call-btn" title="Voice Call" aria-label="Start voice call">
+                        <i class="ri-phone-fill"></i>
+                        <span>Call</span>
+                    </button>
+                    <button type="button" id="video-call-btn" class="icon-btn" title="Video Call" aria-label="Start video call">
+                        <i class="ri-vidicon-line"></i>
+                    </button>
+                    <button type="button" id="header-disconnect-btn" class="call-header-btn disconnect-btn" title="Disconnect Call" aria-label="Disconnect call" disabled>
+                        <i class="ri-phone-off-fill"></i>
+                        <span>Disconnect</span>
+                    </button>
+                    <button type="button" id="room-info-btn" class="icon-btn" title="Contact Info" aria-label="Contact info">
+                        <i class="ri-information-line"></i>
+                    </button>
+                </div>
+            </header>
+
+            <!-- Live Voice / Video Call Panel -->
+            <section id="call-panel" class="call-panel hidden" aria-live="polite">
+                <div class="call-panel-top">
+                    <div class="call-peer-info">
+                        <div class="avatar call-avatar" id="call-peer-avatar">C</div>
+                        <div>
+                            <h3 id="call-peer-name">Contact</h3>
+                            <p id="call-status-text" class="call-status-text">Calling...</p>
+                        </div>
+                    </div>
+                    <div class="call-meta-right">
+                        <span id="call-type-badge" class="call-type-badge">
+                            <i class="ri-phone-line"></i> Voice
+                        </span>
+                        <span id="call-timer" class="call-timer">00:00</span>
+                    </div>
+                </div>
+
+                <!-- Video Streams (Visible for video calls) -->
+                <div id="call-video-stage" class="call-video-stage hidden">
+                    <video id="remote-video" autoplay playsinline></video>
+                    <video id="local-video" autoplay playsinline muted></video>
+                </div>
+                <audio id="remote-audio" autoplay></audio>
+
+                <!-- Incoming Call Controls -->
+                <div id="incoming-call-controls" class="call-controls hidden">
+                    <button type="button" id="accept-call-btn" class="call-ctrl-btn accept">
+                        <i class="ri-phone-fill"></i> Answer
+                    </button>
+                    <button type="button" id="decline-call-btn" class="call-ctrl-btn danger">
+                        <i class="ri-phone-off-fill"></i> Decline
+                    </button>
+                </div>
+
+                <!-- Active / Outgoing Call Controls -->
+                <div id="active-call-controls" class="call-controls">
+                    <button type="button" id="mute-call-btn" class="call-ctrl-btn neutral" title="Mute microphone">
+                        <i class="ri-mic-line"></i> <span>Mute</span>
+                    </button>
+                    <button type="button" id="camera-call-btn" class="call-ctrl-btn neutral hidden" title="Toggle camera">
+                        <i class="ri-vidicon-line"></i> <span>Camera</span>
+                    </button>
+                    <button type="button" id="disconnect-call-btn" class="call-ctrl-btn danger" title="Disconnect call">
+                        <i class="ri-phone-off-fill"></i> <span>Disconnect</span>
+                    </button>
+                </div>
+            </section>
+
+            <!-- Scrollable Messages Feed -->
+            <section id="messages-container" class="messages-container" aria-live="polite"></section>
+
+            <!-- Live Typing Indicator -->
+            <div id="typing-indicator" class="typing-indicator hidden">
+                <span id="typing-text">Someone is typing...</span>
+            </div>
+
+            <!-- Reply Preview Bar -->
+            <div id="reply-preview" class="reply-preview hidden">
+                <div class="reply-preview-body">
+                    <span id="reply-preview-sender" class="reply-preview-sender"></span>
+                    <p id="reply-preview-text" class="reply-preview-text"></p>
+                </div>
+                <button type="button" id="cancel-reply-btn" class="icon-btn" aria-label="Cancel reply">
+                    <i class="ri-close-line"></i>
+                </button>
+            </div>
+
+            <!-- Emoji Picker Popover -->
+            <div id="emoji-picker" class="emoji-picker hidden" role="dialog" aria-label="Emoji picker"></div>
+
+            <!-- Bottom Message Input Composer -->
+            <form id="message-form" class="message-composer">
+                <button type="button" id="emoji-btn" class="icon-btn" title="Emoji" aria-label="Insert emoji">
+                    <i class="ri-emotion-happy-line"></i>
+                </button>
+                <input
+                    type="text"
+                    id="message-input"
+                    placeholder="Type a message..."
+                    autocomplete="off"
+                    required
+                >
+                <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">
+                    <i class="ri-send-plane-2-fill"></i>
+                </button>
+            </form>
+        </div>
     </main>
 </div>
 
-<!-- 3. Phone Login / Registration Modal -->
+<!-- 3. Add Contact Modal -->
+<div id="add-contact-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="add-contact-title">
+    <div class="modal-card">
+        <div class="modal-brand">
+            <i class="ri-user-add-fill"></i>
+            <h2 id="add-contact-title">Add a Contact</h2>
+        </div>
+        <p class="modal-subtitle">Enter a name and phone number to start chatting and calling.</p>
+
+        <div id="contact-error" class="auth-error hidden" role="alert"></div>
+
+        <form id="add-contact-form" class="modal-form">
+            <div class="auth-field">
+                <div class="input-with-icon">
+                    <i class="ri-user-3-line"></i>
+                    <input
+                        type="text"
+                        id="contact-name-input"
+                        placeholder="Contact name (e.g. Sarah)"
+                        maxlength="40"
+                        required
+                    >
+                </div>
+            </div>
+
+            <div class="auth-field">
+                <div class="input-with-icon">
+                    <i class="ri-phone-line"></i>
+                    <input
+                        type="tel"
+                        id="contact-phone-input"
+                        placeholder="Phone number (e.g. +234 802 345 6789)"
+                        required
+                    >
+                </div>
+            </div>
+
+            <div class="modal-actions-row">
+                <button type="button" id="cancel-contact-btn" class="secondary-btn">Cancel</button>
+                <button type="submit" id="save-contact-btn" class="primary-btn">Add Contact</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- 4. Contact Info Modal -->
+<div id="contact-info-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="contact-info-name">
+    <div class="modal-card">
+        <div class="modal-brand">
+            <div class="avatar info-avatar" id="contact-info-avatar">C</div>
+            <h2 id="contact-info-name">Contact</h2>
+        </div>
+        <p id="contact-info-phone" class="modal-subtitle"></p>
+        <div class="contact-info-stats">
+            <span id="contact-info-reg-badge" class="info-pill"></span>
+            <span id="contact-info-msg-count" class="info-pill"></span>
+        </div>
+        <div class="contact-info-actions">
+            <button type="button" id="info-voice-call-btn" class="primary-btn">
+                <i class="ri-phone-fill"></i> Voice Call
+            </button>
+            <button type="button" id="info-video-call-btn" class="secondary-btn">
+                <i class="ri-vidicon-fill"></i> Video Call
+            </button>
+            <button type="button" id="delete-contact-btn" class="danger-outline-btn">
+                <i class="ri-delete-bin-line"></i> Remove Contact
+            </button>
+            <button type="button" id="close-contact-info-btn" class="secondary-btn">Close</button>
+        </div>
+    </div>
+</div>
+
+<!-- 5. Phone Login / Registration Modal -->
 <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
     <div class="modal-card">
         <div class="modal-brand">

@@ -11,7 +11,8 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from sqlmodel import Field, Session, SQLModel, create_engine, select
+from sqlalchemy import text
+from sqlmodel import Field, Session, SQLModel, create_engine, or_, select
 
 BASE_DIR = Path(__file__).parent
 
@@ -96,6 +97,56 @@ class AuthResponse(SQLModel):
     user: UserPublic
 
 
+class Contact(SQLModel, table=True):
+    __tablename__ = "contacts"
+
+    id: int | None = Field(default=None, primary_key=True)
+    owner_user_id: int = Field(foreign_key="users.id", index=True)
+    contact_user_id: int | None = Field(default=None, foreign_key="users.id")
+    name: str
+    phone: str = Field(index=True)
+    room_slug: str = Field(index=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class ContactCreate(SQLModel):
+    name: str
+    phone: str
+
+
+class ContactPublic(SQLModel):
+    id: int
+    name: str
+    phone: str
+    room_slug: str
+    is_registered: bool = False
+    created_at: datetime
+
+
+class CallLog(SQLModel, table=True):
+    __tablename__ = "call_logs"
+
+    id: int | None = Field(default=None, primary_key=True)
+    room_slug: str = Field(index=True)
+    caller_name: str
+    caller_phone: str = Field(index=True)
+    callee_name: str
+    callee_phone: str = Field(index=True)
+    call_type: str = Field(default="audio")  # "audio" or "video"
+    status: str = Field(default="completed")  # "completed", "missed", "declined", "cancelled"
+    duration_seconds: int = Field(default=0)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class CallLogCreate(SQLModel):
+    room_slug: str
+    callee_name: str
+    callee_phone: str
+    call_type: str = "audio"
+    status: str = "completed"
+    duration_seconds: int = 0
+
+
 class ChatRoomCreate(SQLModel):
     slug: str
     name: str
@@ -112,6 +163,9 @@ class ChatMessageCreate(SQLModel):
     sender: str
     content: str
     client_id: str | None = None
+    reply_to_sender: str | None = None
+    reply_to_content: str | None = None
+    msg_type: str = "text"
 
 
 class ChatMessage(SQLModel, table=True):
@@ -120,6 +174,9 @@ class ChatMessage(SQLModel, table=True):
     sender: str
     content: str
     client_id: str | None = Field(default=None, index=True)
+    reply_to_sender: str | None = Field(default=None)
+    reply_to_content: str | None = Field(default=None)
+    msg_type: str = Field(default="text")
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -128,53 +185,78 @@ class ChatMessage(SQLModel, table=True):
 
 class ConnectionManager:
     def __init__(self) -> None:
-        self.rooms: dict[str, list[WebSocket]] = {}
+        self.rooms: dict[str, dict[WebSocket, str]] = {}
 
-    async def connect(self, room_slug: str, websocket: WebSocket) -> None:
+    async def connect(self, room_slug: str, websocket: WebSocket, username: str) -> None:
         await websocket.accept()
-        self.rooms.setdefault(room_slug, []).append(websocket)
+        self.rooms.setdefault(room_slug, {})[websocket] = username
+        await self.broadcast_presence(room_slug)
 
-    def disconnect(self, room_slug: str, websocket: WebSocket) -> None:
+    async def disconnect(self, room_slug: str, websocket: WebSocket) -> None:
         if room_slug in self.rooms and websocket in self.rooms[room_slug]:
-            self.rooms[room_slug].remove(websocket)
+            del self.rooms[room_slug][websocket]
             if not self.rooms[room_slug]:
                 del self.rooms[room_slug]
+            else:
+                await self.broadcast_presence(room_slug)
 
-    async def broadcast(self, room_slug: str, payload: dict) -> None:
-        connections = list(self.rooms.get(room_slug, []))
+    async def broadcast_presence(self, room_slug: str) -> None:
+        users = list(dict.fromkeys(self.rooms.get(room_slug, {}).values()))
+        await self.broadcast(room_slug, {"type": "presence", "users": users, "count": len(users)})
+
+    async def broadcast(
+        self,
+        room_slug: str,
+        payload: dict,
+        exclude: WebSocket | None = None,
+    ) -> None:
+        connections = list(self.rooms.get(room_slug, {}).keys())
         dead: list[WebSocket] = []
         message_text = json.dumps(payload, default=str)
 
         for ws in connections:
+            if exclude is not None and ws is exclude:
+                continue
             try:
                 await ws.send_text(message_text)
             except Exception:
                 dead.append(ws)
 
         for ws in dead:
-            self.disconnect(room_slug, ws)
+            if room_slug in self.rooms and ws in self.rooms[room_slug]:
+                del self.rooms[room_slug][ws]
+                if not self.rooms[room_slug]:
+                    del self.rooms[room_slug]
 
 
 manager = ConnectionManager()
 
 
-def seed_default_rooms() -> None:
-    defaults = [
-        ("general", "General Lounge", "rooms"),
-        ("developers", "Dev & FastAPI", "rooms"),
-    ]
-    with Session(engine) as session:
-        for slug, name, room_type in defaults:
-            existing = session.exec(select(ChatRoom).where(ChatRoom.slug == slug)).first()
-            if not existing:
-                session.add(ChatRoom(slug=slug, name=name, room_type=room_type))
-        session.commit()
+def ensure_message_columns() -> None:
+    """Safely add newer ChatMessage columns on existing databases."""
+    columns = (
+        ("reply_to_sender", "VARCHAR(100)"),
+        ("reply_to_content", "TEXT"),
+        ("msg_type", "VARCHAR(32) DEFAULT 'text'"),
+    )
+    with engine.begin() as conn:
+        dialect = conn.dialect.name
+        for col_name, col_type in columns:
+            try:
+                if dialect == "postgresql":
+                    conn.execute(
+                        text(f"ALTER TABLE chatmessage ADD COLUMN IF NOT EXISTS {col_name} {col_type}")
+                    )
+                else:
+                    conn.execute(text(f"ALTER TABLE chatmessage ADD COLUMN {col_name} {col_type}"))
+            except Exception:
+                pass
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     SQLModel.metadata.create_all(engine)
-    seed_default_rooms()
+    ensure_message_columns()
     yield
 
 
@@ -385,6 +467,171 @@ def logout_user(
     return {"status": "logged_out"}
 
 
+# ========== CONTACTS & CALL LOG ENDPOINTS ==========
+
+
+def build_dm_room_slug(phone_a: str, phone_b: str) -> str:
+    digits_a = re.sub(r"\D", "", phone_a)
+    digits_b = re.sub(r"\D", "", phone_b)
+    first, second = sorted([digits_a, digits_b])
+    return f"dm_{first}_{second}"
+
+
+def to_public_contact(contact: Contact, session: Session) -> ContactPublic:
+    is_registered = contact.contact_user_id is not None
+    if not is_registered:
+        found = session.exec(select(User).where(User.phone == contact.phone)).first()
+        if found:
+            is_registered = True
+    return ContactPublic(
+        id=contact.id or 0,
+        name=contact.name,
+        phone=contact.phone,
+        room_slug=contact.room_slug,
+        is_registered=is_registered,
+        created_at=contact.created_at,
+    )
+
+
+@app.get("/contacts", response_model=list[ContactPublic])
+def list_contacts(
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    statement = (
+        select(Contact)
+        .where(Contact.owner_user_id == current_user.id)
+        .order_by(Contact.id.desc())
+    )
+    rows = session.exec(statement).all()
+    return [to_public_contact(row, session) for row in rows]
+
+
+@app.post("/contacts", response_model=ContactPublic, status_code=201)
+def create_contact(
+    payload: ContactCreate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    name = payload.name.strip()
+    phone = normalize_phone(payload.phone)
+
+    if not name or len(name) > 40:
+        raise HTTPException(status_code=400, detail="Contact name must be between 1 and 40 characters.")
+    if phone == current_user.phone:
+        raise HTTPException(status_code=400, detail="You cannot add your own phone number as a contact.")
+
+    existing = session.exec(
+        select(Contact).where(
+            Contact.owner_user_id == current_user.id,
+            Contact.phone == phone,
+        )
+    ).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="This contact is already in your contact list.")
+
+    target_user = session.exec(select(User).where(User.phone == phone)).first()
+    room_slug = build_dm_room_slug(current_user.phone, phone)
+
+    contact = Contact(
+        owner_user_id=current_user.id,
+        contact_user_id=target_user.id if target_user else None,
+        name=name,
+        phone=phone,
+        room_slug=room_slug,
+    )
+    session.add(contact)
+
+    # Also ensure the other registered user can see this chat immediately
+    if target_user:
+        reverse_existing = session.exec(
+            select(Contact).where(
+                Contact.owner_user_id == target_user.id,
+                Contact.phone == current_user.phone,
+            )
+        ).first()
+        if not reverse_existing:
+            session.add(
+                Contact(
+                    owner_user_id=target_user.id,
+                    contact_user_id=current_user.id,
+                    name=current_user.display_name,
+                    phone=current_user.phone,
+                    room_slug=room_slug,
+                )
+            )
+
+    session.commit()
+    session.refresh(contact)
+    return to_public_contact(contact, session)
+
+
+@app.delete("/contacts/{contact_id}")
+def delete_contact(
+    contact_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    contact = session.exec(
+        select(Contact).where(
+            Contact.id == contact_id,
+            Contact.owner_user_id == current_user.id,
+        )
+    ).first()
+    if not contact:
+        raise HTTPException(status_code=404, detail="Contact not found.")
+
+    session.delete(contact)
+    session.commit()
+    return {"status": "deleted", "id": contact_id}
+
+
+@app.get("/calls", response_model=list[CallLog])
+def list_call_logs(
+    limit: int = 50,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    statement = (
+        select(CallLog)
+        .where(
+            or_(
+                CallLog.caller_phone == current_user.phone,
+                CallLog.callee_phone == current_user.phone,
+            )
+        )
+        .order_by(CallLog.id.desc())
+        .limit(limit)
+    )
+    return session.exec(statement).all()
+
+
+@app.post("/calls", response_model=CallLog, status_code=201)
+def create_call_log(
+    payload: CallLogCreate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    call_type = payload.call_type if payload.call_type in ("audio", "video") else "audio"
+    status = payload.status if payload.status in ("completed", "missed", "declined", "cancelled") else "completed"
+    callee_phone = normalize_phone(payload.callee_phone)
+
+    log = CallLog(
+        room_slug=payload.room_slug.strip(),
+        caller_name=current_user.display_name,
+        caller_phone=current_user.phone,
+        callee_name=payload.callee_name.strip() or callee_phone,
+        callee_phone=callee_phone,
+        call_type=call_type,
+        status=status,
+        duration_seconds=max(0, int(payload.duration_seconds)),
+    )
+    session.add(log)
+    session.commit()
+    session.refresh(log)
+    return log
+
+
 # ========== HEALTH & ROOM ENDPOINTS ==========
 
 
@@ -460,6 +707,9 @@ async def create_room_message(
         sender=sender,
         content=content,
         client_id=payload.client_id,
+        reply_to_sender=payload.reply_to_sender,
+        reply_to_content=payload.reply_to_content,
+        msg_type=payload.msg_type or "text",
     )
     session.add(msg)
     session.commit()
@@ -475,6 +725,9 @@ async def create_room_message(
                 "sender": msg.sender,
                 "content": msg.content,
                 "client_id": msg.client_id,
+                "reply_to_sender": msg.reply_to_sender,
+                "reply_to_content": msg.reply_to_content,
+                "msg_type": msg.msg_type,
                 "created_at": msg.created_at.isoformat(),
             },
         },
@@ -482,12 +735,48 @@ async def create_room_message(
     return msg
 
 
-# ========== LIVE WEBSOCKET ENDPOINT ==========
+@app.delete("/rooms/{room_slug}/messages/{message_id}")
+async def delete_room_message(
+    room_slug: str,
+    message_id: int,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    msg = session.exec(
+        select(ChatMessage).where(
+            ChatMessage.id == message_id,
+            ChatMessage.room_slug == room_slug,
+        )
+    ).first()
+    if not msg:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    if msg.sender.lower() != current_user.display_name.lower():
+        raise HTTPException(status_code=403, detail="You can only delete your own messages.")
+
+    session.delete(msg)
+    session.commit()
+
+    await manager.broadcast(
+        room_slug,
+        {"type": "delete", "id": message_id},
+    )
+    return {"status": "deleted", "id": message_id}
+
+
+# ========== LIVE WEBSOCKET ENDPOINT (CHAT + WEBRTC CALL SIGNALING) ==========
+
+SIGNALING_TYPES = {
+    "call-offer",
+    "call-answer",
+    "call-ice",
+    "call-reject",
+    "call-end",
+}
 
 
 @app.websocket("/ws/{room_slug}")
 async def websocket_endpoint(websocket: WebSocket, room_slug: str, username: str = "Guest"):
-    await manager.connect(room_slug, websocket)
+    await manager.connect(room_slug, websocket, username)
     try:
         while True:
             raw = await websocket.receive_text()
@@ -496,13 +785,18 @@ async def websocket_endpoint(websocket: WebSocket, room_slug: str, username: str
             except json.JSONDecodeError:
                 continue
 
-            if data.get("type") == "typing":
+            msg_type = data.get("type")
+            if msg_type == "typing":
                 await manager.broadcast(
                     room_slug,
                     {"type": "typing", "username": data.get("username") or username},
+                    exclude=websocket,
                 )
+            elif msg_type in SIGNALING_TYPES:
+                relay = {**data, "from": data.get("from") or username}
+                await manager.broadcast(room_slug, relay, exclude=websocket)
     except WebSocketDisconnect:
-        manager.disconnect(room_slug, websocket)
+        await manager.disconnect(room_slug, websocket)
 
 
 # ========== SERVE FRONTEND & SERVICE WORKER ON SAME ORIGIN ==========
