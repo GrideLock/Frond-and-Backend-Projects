@@ -13,7 +13,28 @@ let rtcConfig = {
     iceServers: [
         { urls: "stun:stun.l.google.com:19302" },
         { urls: "stun:stun1.l.google.com:19302" },
-        { urls: "stun:stun.cloudflare.com:3478" }
+        { urls: "stun:stun.cloudflare.com:3478" },
+        { urls: "stun:openrelay.metered.ca:80" },
+        {
+            urls: "turn:openrelay.metered.ca:80",
+            username: "openrelayproject",
+            credential: "openrelayproject"
+        },
+        {
+            urls: "turn:openrelay.metered.ca:443",
+            username: "openrelayproject",
+            credential: "openrelayproject"
+        },
+        {
+            urls: "turn:openrelay.metered.ca:443?transport=tcp",
+            username: "openrelayproject",
+            credential: "openrelayproject"
+        },
+        {
+            urls: "turns:openrelay.metered.ca:443?transport=tcp",
+            username: "openrelayproject",
+            credential: "openrelayproject"
+        }
     ],
     iceCandidatePoolSize: 4
 };
@@ -245,6 +266,12 @@ let callState = {
     timerInterval: null,
     statsInterval: null,
     ringInterval: null,
+    iceFallbackTimer: null,
+    wsRelayActive: false,
+    relayAudioCtx: null,
+    relaySource: null,
+    relayProcessor: null,
+    relayNextPlayTime: 0,
     isOutgoing: true,
     statusNote: ""
 };
@@ -1659,6 +1686,191 @@ function primeRemoteAudioPlayback() {
         remoteAudio.volume = 1.0;
         remoteAudio.play().catch(() => {});
     }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+        try {
+            if (!callState.relayAudioCtx || callState.relayAudioCtx.state === "closed") {
+                callState.relayAudioCtx = new AudioCtx();
+            }
+            if (callState.relayAudioCtx.state === "suspended") {
+                callState.relayAudioCtx.resume().catch(() => {});
+            }
+        } catch (err) {
+            // Ignore
+        }
+    }
+}
+
+/* Built-in 8 kHz G.711 u-law WebSocket Audio Relay fallback (guarantees voice even on strict 4G firewalls!) */
+const RELAY_SAMPLE_RATE = 8000;
+
+function linearToMuLaw(sample) {
+    const BIAS = 0x84;
+    const CLIP = 32635;
+    let s = Math.max(-1, Math.min(1, sample)) * 32767;
+    const sign = s < 0 ? 0x80 : 0;
+    if (s < 0) s = -s;
+    if (s > CLIP) s = CLIP;
+    s += BIAS;
+    let exp = 7;
+    for (let mask = 0x4000; (s & mask) === 0 && exp > 0; exp--, mask >>= 1) {}
+    const mantissa = (s >> (exp + 3)) & 0x0F;
+    return ~(sign | (exp << 4) | mantissa) & 0xFF;
+}
+
+function muLawToLinear(byte) {
+    const u = ~byte & 0xFF;
+    const sign = u & 0x80;
+    const exp = (u >> 4) & 0x07;
+    const mantissa = u & 0x0F;
+    let t = ((mantissa << 3) + 0x84) << exp;
+    t -= 0x84;
+    return (sign ? -t : t) / 32768;
+}
+
+function bytesToBase64(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) {
+        bin += String.fromCharCode(bytes[i]);
+    }
+    return window.btoa(bin);
+}
+
+function base64ToBytes(b64) {
+    const bin = window.atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+        out[i] = bin.charCodeAt(i);
+    }
+    return out;
+}
+
+function startWsAudioRelay() {
+    if (callState.wsRelayActive || callState.status === "idle") return;
+    if (!callState.localStream) return;
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    callState.wsRelayActive = true;
+    stopRingingSound();
+    callState.status = "connected";
+    callState.statusNote = "Connected · Encrypted Relay Audio";
+    if (!callState.timerInterval) startCallTimer();
+    renderCallOverlay();
+
+    try {
+        if (!callState.relayAudioCtx || callState.relayAudioCtx.state === "closed") {
+            callState.relayAudioCtx = new AudioCtx();
+        }
+        const ctx = callState.relayAudioCtx;
+        if (ctx.state === "suspended") ctx.resume().catch(() => {});
+
+        const source = ctx.createMediaStreamSource(callState.localStream);
+        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        const ratio = ctx.sampleRate / RELAY_SAMPLE_RATE;
+
+        processor.onaudioprocess = (event) => {
+            if (!callState.wsRelayActive || callState.muted || callState.status === "idle") return;
+            const input = event.inputBuffer.getChannelData(0);
+            const outLen = Math.max(1, Math.floor(input.length / ratio));
+            const encoded = new Uint8Array(outLen);
+            let peak = 0;
+            for (let i = 0; i < outLen; i++) {
+                const sample = input[Math.min(input.length - 1, Math.floor(i * ratio))];
+                const abs = Math.abs(sample);
+                if (abs > peak) peak = abs;
+                encoded[i] = linearToMuLaw(sample);
+            }
+            // DTX silence gate: skip sending silent packets to save mobile data
+            if (peak < 0.008) return;
+            const b64 = bytesToBase64(encoded);
+            callState.bytesUsed += encoded.length;
+            sendCallSignal({ type: "call-audio", data: b64 });
+        };
+
+        // Connect through a zero-gain node so local mic doesn't echo back into own speaker
+        const silentGain = ctx.createGain();
+        silentGain.gain.value = 0;
+        source.connect(processor);
+        processor.connect(silentGain);
+        silentGain.connect(ctx.destination);
+
+        callState.relaySource = source;
+        callState.relayProcessor = processor;
+    } catch (err) {
+        console.warn("WebSocket audio relay init failed:", err);
+    }
+}
+
+function handleRemoteAudioChunk(payload) {
+    if (!payload || !payload.data || callState.status === "idle") return;
+
+    // If the other phone already switched to relay audio, activate our sender too!
+    if (!callState.wsRelayActive && callState.localStream) {
+        startWsAudioRelay();
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+        if (!callState.relayAudioCtx || callState.relayAudioCtx.state === "closed") {
+            callState.relayAudioCtx = new AudioCtx();
+        }
+        const ctx = callState.relayAudioCtx;
+        if (ctx.state === "suspended") ctx.resume().catch(() => {});
+
+        const bytes = base64ToBytes(payload.data);
+        callState.bytesUsed += bytes.length;
+        const audioBuf = ctx.createBuffer(1, bytes.length, RELAY_SAMPLE_RATE);
+        const channel = audioBuf.getChannelData(0);
+        for (let i = 0; i < bytes.length; i++) {
+            channel[i] = muLawToLinear(bytes[i]);
+        }
+
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(ctx.destination);
+
+        const now = ctx.currentTime;
+        if (callState.relayNextPlayTime < now || callState.relayNextPlayTime > now + 0.5) {
+            callState.relayNextPlayTime = now + 0.04;
+        }
+        src.start(callState.relayNextPlayTime);
+        callState.relayNextPlayTime += audioBuf.duration;
+    } catch (err) {
+        // Ignore individual chunk decode errors
+    }
+}
+
+function stopWsAudioRelay() {
+    if (callState.iceFallbackTimer) {
+        clearTimeout(callState.iceFallbackTimer);
+        callState.iceFallbackTimer = null;
+    }
+    callState.wsRelayActive = false;
+    callState.relayNextPlayTime = 0;
+    if (callState.relayProcessor) {
+        try { callState.relayProcessor.disconnect(); } catch (e) {}
+        callState.relayProcessor = null;
+    }
+    if (callState.relaySource) {
+        try { callState.relaySource.disconnect(); } catch (e) {}
+        callState.relaySource = null;
+    }
+}
+
+function scheduleIceFallbackWatchdog(pc) {
+    if (callState.iceFallbackTimer) clearTimeout(callState.iceFallbackTimer);
+    callState.iceFallbackTimer = setTimeout(() => {
+        if (callState.status === "idle" || callState.wsRelayActive) return;
+        const state = pc ? pc.connectionState : "failed";
+        const iceState = pc ? pc.iceConnectionState : "failed";
+        if (state !== "connected" && iceState !== "connected" && iceState !== "completed") {
+            startWsAudioRelay();
+        }
+    }, 8000);
 }
 
 async function flushPendingIceCandidates(pc) {
@@ -1706,7 +1918,9 @@ function startDataStatsMonitor() {
         }
         if (measured > 0) {
             callState.bytesUsed = measured;
-        } else if (callState.status === "connected" || callState.status === "calling") {
+        } else if (callState.wsRelayActive) {
+            // Actual relay bytes are accumulated live in startWsAudioRelay / handleRemoteAudioChunk
+        } else if (callState.status === "connected") {
             // Estimated low-data usage when solo-testing without remote RTP
             const bytesPerSec = lowDataMode
                 ? (callState.type === "video" ? 16000 : 2000)
@@ -1902,7 +2116,7 @@ function renderCallOverlay() {
     if (cameraCallBtn) {
         cameraCallBtn.classList.toggle("active-toggle", callState.cameraOff);
         cameraCallBtn.innerHTML = callState.cameraOff
-            ? '<i class="ri-vidicon-off-line"></i>'
+            ? '<i class="ri-camera-off-line"></i>'
             : '<i class="ri-vidicon-line"></i>';
     }
     if (cameraCallLabel) cameraCallLabel.textContent = callState.cameraOff ? "Cam Off" : "Camera";
@@ -1950,16 +2164,40 @@ function createPeerConnection() {
         }
     };
 
+    const markWebRtcConnected = () => {
+        if (callState.iceFallbackTimer) {
+            clearTimeout(callState.iceFallbackTimer);
+            callState.iceFallbackTimer = null;
+        }
+        if (callState.wsRelayActive) {
+            stopWsAudioRelay();
+        }
+        stopRingingSound();
+        callState.status = "connected";
+        if (callState.localStream) callState.statusNote = "";
+        if (!callState.timerInterval) startCallTimer();
+        applyBitrateCaps(pc, lowDataMode);
+        renderCallOverlay();
+    };
+
     pc.onconnectionstatechange = () => {
         if (pc.connectionState === "connected") {
-            stopRingingSound();
-            callState.status = "connected";
-            callState.statusNote = "";
-            if (!callState.timerInterval) startCallTimer();
-            applyBitrateCaps(pc, lowDataMode);
-            renderCallOverlay();
-        } else if (pc.connectionState === "disconnected" || pc.connectionState === "failed") {
-            endCall({ notifyPeer: false, logStatus: "completed" });
+            markWebRtcConnected();
+        } else if (pc.connectionState === "failed") {
+            // Instead of dropping the call at 15s on strict 4G NAT, switch seamlessly to WS audio relay!
+            if (!callState.wsRelayActive) {
+                startWsAudioRelay();
+            }
+        }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+            markWebRtcConnected();
+        } else if (pc.iceConnectionState === "failed") {
+            if (!callState.wsRelayActive) {
+                startWsAudioRelay();
+            }
         }
     };
 
@@ -2146,15 +2384,17 @@ function enterCallLinkRoom(code, callType, displayName, isHost, linkLowData = tr
                     await pc.setLocalDescription(optimizedAnswer);
                     sendCallSignal({ type: "call-answer", sdp: optimizedAnswer });
                     await applyBitrateCaps(pc, lowDataMode);
-                    callState.status = "connected";
-                    if (stream) callState.statusNote = "";
-                    startCallTimer();
+                    callState.status = "calling";
+                    callState.statusNote = "Connecting audio...";
+                    scheduleIceFallbackWatchdog(pc);
                     renderCallOverlay();
                 }
             } else if (payload.type === "call-answer") {
                 await handleRemoteAnswer(payload);
             } else if (payload.type === "call-ice") {
                 await handleRemoteIce(payload);
+            } else if (payload.type === "call-audio") {
+                handleRemoteAudioChunk(payload);
             } else if (payload.type === "call-end") {
                 endCall({ notifyPeer: false, logStatus: "completed" });
             }
@@ -2242,10 +2482,11 @@ async function acceptIncomingCall() {
         }
     }
 
-    callState.status = "connected";
+    callState.status = "calling";
+    if (stream) callState.statusNote = "Connecting audio...";
     callState.incomingOffer = null;
-    startCallTimer();
     startDataStatsMonitor();
+    scheduleIceFallbackWatchdog(pc);
     renderCallOverlay();
 }
 
@@ -2261,9 +2502,15 @@ async function handleRemoteAnswer(payload) {
         await callState.peerConnection.setRemoteDescription(new RTCSessionDescription(payload.sdp));
         await flushPendingIceCandidates(callState.peerConnection);
         stopRingingSound();
-        callState.status = "connected";
-        if (callState.localStream) callState.statusNote = "";
-        if (!callState.timerInterval) startCallTimer();
+        if (callState.peerConnection.connectionState === "connected") {
+            callState.status = "connected";
+            if (callState.localStream) callState.statusNote = "";
+            if (!callState.timerInterval) startCallTimer();
+        } else {
+            callState.status = "calling";
+            if (callState.localStream) callState.statusNote = "Connecting audio...";
+            scheduleIceFallbackWatchdog(callState.peerConnection);
+        }
         await applyBitrateCaps(callState.peerConnection, lowDataMode);
         renderCallOverlay();
     } catch (err) {
@@ -2396,6 +2643,7 @@ function endCall({ notifyPeer = true, logStatus = "completed" } = {}) {
     stopRingingSound();
     stopCallTimer();
     stopDataStatsMonitor();
+    stopWsAudioRelay();
 
     if (linkPingInterval) {
         clearInterval(linkPingInterval);
@@ -2410,6 +2658,7 @@ function endCall({ notifyPeer = true, logStatus = "completed" } = {}) {
 
     if (callState.peerConnection) {
         callState.peerConnection.onconnectionstatechange = null;
+        callState.peerConnection.oniceconnectionstatechange = null;
         callState.peerConnection.close();
         callState.peerConnection = null;
     }
@@ -2910,6 +3159,8 @@ function connectUserSignalWebSocket() {
                     handleRemoteAnswer(payload);
                 } else if (payload.type === "call-ice") {
                     handleRemoteIce(payload);
+                } else if (payload.type === "call-audio") {
+                    handleRemoteAudioChunk(payload);
                 } else if (payload.type === "call-reject") {
                     endCall({ notifyPeer: false, logStatus: "declined" });
                 } else if (payload.type === "call-end") {
@@ -2991,6 +3242,8 @@ function connectRoomWebSocket(roomSlug) {
                     handleRemoteAnswer(payload);
                 } else if (payload.type === "call-ice") {
                     handleRemoteIce(payload);
+                } else if (payload.type === "call-audio") {
+                    handleRemoteAudioChunk(payload);
                 } else if (payload.type === "call-reject") {
                     endCall({ notifyPeer: false, logStatus: "declined" });
                 } else if (payload.type === "call-end") {

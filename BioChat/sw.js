@@ -1,4 +1,4 @@
-const CACHE_NAME = "biochat-shell-v8";
+const CACHE_NAME = "biochat-shell-v9";
 const APP_SHELL_FILES = [
     "./",
     "./index.html",

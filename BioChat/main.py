@@ -950,6 +950,7 @@ def get_rtc_config():
         {"urls": "stun:stun.l.google.com:19302"},
         {"urls": "stun:stun1.l.google.com:19302"},
         {"urls": "stun:stun.cloudflare.com:3478"},
+        {"urls": "stun:openrelay.metered.ca:80"},
     ]
     turn_urls_raw = get_env_value("TURN_URLS")
     turn_username = get_env_value("TURN_USERNAME")
@@ -966,6 +967,33 @@ def get_rtc_config():
                 turn_entry["credential"] = turn_credential
             ice_servers.append(turn_entry)
             has_turn = True
+    else:
+        # Built-in free Metered Open Relay TURN fallback so calls work across strict 4G/5G NATs
+        ice_servers.extend(
+            [
+                {
+                    "urls": "turn:openrelay.metered.ca:80",
+                    "username": "openrelayproject",
+                    "credential": "openrelayproject",
+                },
+                {
+                    "urls": "turn:openrelay.metered.ca:443",
+                    "username": "openrelayproject",
+                    "credential": "openrelayproject",
+                },
+                {
+                    "urls": "turn:openrelay.metered.ca:443?transport=tcp",
+                    "username": "openrelayproject",
+                    "credential": "openrelayproject",
+                },
+                {
+                    "urls": "turns:openrelay.metered.ca:443?transport=tcp",
+                    "username": "openrelayproject",
+                    "credential": "openrelayproject",
+                },
+            ]
+        )
+        has_turn = True
 
     return {"iceServers": ice_servers, "hasTurn": has_turn}
 
@@ -1223,6 +1251,7 @@ SIGNALING_TYPES = {
     "call-reject",
     "call-end",
     "call-ready",
+    "call-audio",
 }
 
 

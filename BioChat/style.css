@@ -1535,6 +1535,11 @@ body {
     box-shadow: 0 8px 24px rgba(239, 68, 68, 0.45);
 }
 
+.hangup-icon {
+    display: inline-block;
+    transform: rotate(135deg);
+}
+
 /* Call Link Modal */
 .call-link-options {
     display: grid;
