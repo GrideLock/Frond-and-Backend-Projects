@@ -293,6 +293,90 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 
+def phone_digits(phone: str) -> str:
+    return re.sub(r"\D", "", phone or "")
+
+
+def phones_match(phone_a: str, phone_b: str) -> bool:
+    if not phone_a or not phone_b:
+        return False
+    if phone_a == phone_b:
+        return True
+    da = phone_digits(phone_a)
+    db = phone_digits(phone_b)
+    if not da or not db:
+        return False
+    if da == db:
+        return True
+    # Handle local format vs international format (e.g. 0784258282 vs +256784258282 or 45567508 vs +4745567508)
+    na = da.lstrip("0")
+    nb = db.lstrip("0")
+    if len(na) >= 7 and len(nb) >= 7:
+        if na == nb or na.endswith(nb) or nb.endswith(na):
+            return True
+    return False
+
+
+def find_user_by_phone(session: Session, raw_phone: str) -> User | None:
+    try:
+        normalized = normalize_phone(raw_phone)
+    except HTTPException:
+        return None
+
+    exact = session.exec(select(User).where(User.phone == normalized)).first()
+    if exact:
+        return exact
+
+    alt = normalized[1:] if normalized.startswith("+") else f"+{normalized}"
+    alt_match = session.exec(select(User).where(User.phone == alt)).first()
+    if alt_match:
+        return alt_match
+
+    # Suffix fallback for local-vs-country-code format when unambiguous
+    candidates = [u for u in session.exec(select(User)).all() if phones_match(u.phone, normalized)]
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
+def link_pending_contacts_for_new_user(session: Session, new_user: User) -> None:
+    """Link any existing contacts that saved this phone before registration and add reverse contacts."""
+    all_contacts = session.exec(select(Contact)).all()
+    changed = False
+    for c in all_contacts:
+        if c.owner_user_id == new_user.id:
+            continue
+        if phones_match(c.phone, new_user.phone):
+            owner = session.get(User, c.owner_user_id)
+            if not owner:
+                continue
+            shared_slug = build_dm_room_slug(owner.phone, new_user.phone)
+            c.contact_user_id = new_user.id
+            c.phone = new_user.phone
+            c.room_slug = shared_slug
+            session.add(c)
+            changed = True
+
+            rev = session.exec(
+                select(Contact).where(
+                    Contact.owner_user_id == new_user.id,
+                    Contact.phone == owner.phone,
+                )
+            ).first()
+            if not rev:
+                session.add(
+                    Contact(
+                        owner_user_id=new_user.id,
+                        contact_user_id=owner.id,
+                        name=owner.display_name,
+                        phone=owner.phone,
+                        room_slug=shared_slug,
+                    )
+                )
+    if changed:
+        session.commit()
+
+
 class UserSignalManager:
     """Global per-phone WebSocket registry so incoming calls ring from any screen."""
 
@@ -309,11 +393,22 @@ class UserSignalManager:
             if not self.users[phone]:
                 del self.users[phone]
 
+    def _resolve_online_key(self, phone: str) -> str | None:
+        if phone in self.users:
+            return phone
+        for key in self.users:
+            if phones_match(key, phone):
+                return key
+        return None
+
     def is_online(self, phone: str) -> bool:
-        return bool(self.users.get(phone))
+        return self._resolve_online_key(phone) is not None
 
     async def send_to_phone(self, phone: str, payload: dict) -> bool:
-        sockets = list(self.users.get(phone, []))
+        resolved_key = self._resolve_online_key(phone)
+        if not resolved_key:
+            return False
+        sockets = list(self.users.get(resolved_key, []))
         if not sockets:
             return False
 
@@ -329,7 +424,7 @@ class UserSignalManager:
                 dead.append(ws)
 
         for ws in dead:
-            self.disconnect(phone, ws)
+            self.disconnect(resolved_key, ws)
 
         return delivered
 
@@ -567,7 +662,7 @@ def register_user(payload: RegisterRequest, session: Session = Depends(get_sessi
     if len(password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
 
-    existing = session.exec(select(User).where(User.phone == phone)).first()
+    existing = find_user_by_phone(session, phone)
     if existing:
         raise HTTPException(
             status_code=409,
@@ -583,6 +678,8 @@ def register_user(payload: RegisterRequest, session: Session = Depends(get_sessi
     session.commit()
     session.refresh(user)
 
+    link_pending_contacts_for_new_user(session, user)
+
     token = create_user_session(session, user.id)
     return AuthResponse(token=token, user=to_public_user(user))
 
@@ -590,7 +687,7 @@ def register_user(payload: RegisterRequest, session: Session = Depends(get_sessi
 @app.post("/auth/login", response_model=AuthResponse)
 def login_user(payload: LoginRequest, session: Session = Depends(get_session)):
     phone = normalize_phone(payload.phone)
-    user = session.exec(select(User).where(User.phone == phone)).first()
+    user = find_user_by_phone(session, phone)
 
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid phone number or password.")
@@ -692,7 +789,7 @@ def build_dm_room_slug(phone_a: str, phone_b: str) -> str:
 def to_public_contact(contact: Contact, session: Session) -> ContactPublic:
     is_registered = contact.contact_user_id is not None
     if not is_registered:
-        found = session.exec(select(User).where(User.phone == contact.phone)).first()
+        found = find_user_by_phone(session, contact.phone)
         if found:
             is_registered = True
     return ContactPublic(
@@ -720,7 +817,7 @@ def list_contacts(
 
 
 @app.post("/contacts", response_model=ContactPublic, status_code=201)
-def create_contact(
+async def create_contact(
     payload: ContactCreate,
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
@@ -730,39 +827,35 @@ def create_contact(
 
     if not name or len(name) > 40:
         raise HTTPException(status_code=400, detail="Contact name must be between 1 and 40 characters.")
-    if phone == current_user.phone:
+    if phones_match(phone, current_user.phone):
         raise HTTPException(status_code=400, detail="You cannot add your own phone number as a contact.")
 
-    existing = session.exec(
-        select(Contact).where(
-            Contact.owner_user_id == current_user.id,
-            Contact.phone == phone,
-        )
-    ).first()
-    if existing:
+    target_user = find_user_by_phone(session, phone)
+    canonical_phone = target_user.phone if target_user else phone
+
+    owner_contacts = session.exec(
+        select(Contact).where(Contact.owner_user_id == current_user.id)
+    ).all()
+    if any(phones_match(c.phone, canonical_phone) for c in owner_contacts):
         raise HTTPException(status_code=409, detail="This contact is already in your contact list.")
 
-    target_user = session.exec(select(User).where(User.phone == phone)).first()
-    room_slug = build_dm_room_slug(current_user.phone, phone)
+    room_slug = build_dm_room_slug(current_user.phone, canonical_phone)
 
     contact = Contact(
         owner_user_id=current_user.id,
         contact_user_id=target_user.id if target_user else None,
         name=name,
-        phone=phone,
+        phone=canonical_phone,
         room_slug=room_slug,
     )
     session.add(contact)
 
-    # Also ensure the other registered user can see this chat immediately
+    # Also ensure the other registered user sees this chat immediately
     if target_user:
-        reverse_existing = session.exec(
-            select(Contact).where(
-                Contact.owner_user_id == target_user.id,
-                Contact.phone == current_user.phone,
-            )
-        ).first()
-        if not reverse_existing:
+        target_contacts = session.exec(
+            select(Contact).where(Contact.owner_user_id == target_user.id)
+        ).all()
+        if not any(phones_match(c.phone, current_user.phone) for c in target_contacts):
             session.add(
                 Contact(
                     owner_user_id=target_user.id,
@@ -775,6 +868,10 @@ def create_contact(
 
     session.commit()
     session.refresh(contact)
+
+    if target_user:
+        await user_signals.send_to_phone(target_user.phone, {"type": "contacts-updated"})
+
     return to_public_contact(contact, session)
 
 
@@ -1158,6 +1255,10 @@ async def user_signal_websocket(websocket: WebSocket, token: str = ""):
                 continue
 
             msg_type = data.get("type")
+            if msg_type == "ping":
+                await websocket.send_text('{"type":"pong"}')
+                continue
+
             to_phone_raw = data.get("to_phone") or ""
             if msg_type not in SIGNALING_TYPES or not to_phone_raw:
                 continue
@@ -1167,17 +1268,26 @@ async def user_signal_websocket(websocket: WebSocket, token: str = ""):
             except HTTPException:
                 continue
 
+            with Session(engine) as session:
+                target_user = find_user_by_phone(session, target_phone)
+                canonical_target = target_user.phone if target_user else target_phone
+
             relay = {
                 **data,
+                "to_phone": canonical_target,
                 "from": user.display_name,
                 "from_phone": user.phone,
             }
-            delivered = await user_signals.send_to_phone(target_phone, relay)
+            delivered = await user_signals.send_to_phone(canonical_target, relay)
 
             if msg_type == "call-offer":
                 if delivered:
                     await websocket.send_text(
-                        json.dumps({"type": "call-ringing", "to_phone": target_phone})
+                        json.dumps({"type": "call-ringing", "to_phone": canonical_target})
+                    )
+                elif not target_user:
+                    await websocket.send_text(
+                        json.dumps({"type": "call-unregistered", "to_phone": canonical_target})
                     )
                 else:
                     # Wake up sleeping phone via Web Push if subscribed
@@ -1185,13 +1295,13 @@ async def user_signal_websocket(websocket: WebSocket, token: str = ""):
                         call_label = "video" if data.get("callType") == "video" else "voice"
                         send_web_push_to_phone(
                             session,
-                            target_phone,
+                            canonical_target,
                             title=f"Incoming BioChat {call_label} call",
                             body=f"{user.display_name} ({user.phone}) is calling you",
                             url="/",
                         )
                     await websocket.send_text(
-                        json.dumps({"type": "call-offline", "to_phone": target_phone})
+                        json.dumps({"type": "call-offline", "to_phone": canonical_target})
                     )
     except WebSocketDisconnect:
         user_signals.disconnect(user.phone, websocket)
@@ -1210,6 +1320,9 @@ async def call_link_websocket(websocket: WebSocket, code: str, username: str = "
                 continue
 
             msg_type = data.get("type")
+            if msg_type == "ping":
+                await websocket.send_text('{"type":"pong"}')
+                continue
             if msg_type in SIGNALING_TYPES:
                 relay = {**data, "from": data.get("from") or username}
                 await manager.broadcast(room_key, relay, exclude=websocket)
@@ -1229,6 +1342,9 @@ async def websocket_endpoint(websocket: WebSocket, room_slug: str, username: str
                 continue
 
             msg_type = data.get("type")
+            if msg_type == "ping":
+                await websocket.send_text('{"type":"pong"}')
+                continue
             if msg_type == "typing":
                 await manager.broadcast(
                     room_slug,

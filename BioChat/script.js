@@ -209,9 +209,12 @@ let roomOnlineUsers = [];
 
 let activeSocket = null;
 let reconnectTimer = null;
+let roomPingInterval = null;
 let userSignalSocket = null;
 let userSignalReconnectTimer = null;
+let userSignalPingInterval = null;
 let linkCallSocket = null;
+let linkPingInterval = null;
 
 let typingTimeout = null;
 let lastTypingSentAt = 0;
@@ -1995,6 +1998,13 @@ async function startContactCall(callType = "audio") {
         localVideo.srcObject = stream;
     }
 
+    // Guarantee global signaling WebSocket is open before sending the call offer
+    const signalReady = await ensureUserSignalSocketReady(4000);
+    if (!signalReady && (!activeSocket || activeSocket.readyState !== WebSocket.OPEN)) {
+        callState.statusNote = "Connecting to server... check your internet connection";
+        renderCallOverlay();
+    }
+
     const pc = createPeerConnection();
     callState.peerConnection = pc;
 
@@ -2022,13 +2032,19 @@ async function startContactCall(callType = "audio") {
         }
     }
 
-    startCallTimer();
+    // Keep timer at 00:00 until the callee actually answers & connects
+    if (callTimerEl) callTimerEl.textContent = "00:00";
 }
 
 function enterCallLinkRoom(code, callType, displayName, isHost, linkLowData = true, hostName = "") {
     if (callState.status !== "idle") {
         endCall({ notifyPeer: true, logStatus: "cancelled" });
     }
+    if (linkPingInterval) {
+        clearInterval(linkPingInterval);
+        linkPingInterval = null;
+    }
+
     if (linkCallSocket) {
         linkCallSocket.onclose = null;
         linkCallSocket.close();
@@ -2076,6 +2092,12 @@ function enterCallLinkRoom(code, callType, displayName, isHost, linkLowData = tr
     linkCallSocket = socket;
 
     socket.onopen = async () => {
+        if (linkPingInterval) clearInterval(linkPingInterval);
+        linkPingInterval = setInterval(() => {
+            if (linkCallSocket && linkCallSocket.readyState === WebSocket.OPEN) {
+                linkCallSocket.send('{"type":"ping"}');
+            }
+        }, 25000);
         await callState.localMediaPromise;
         if (!isHost) {
             // Guest notifies host only AFTER mic stream is acquired
@@ -2375,6 +2397,11 @@ function endCall({ notifyPeer = true, logStatus = "completed" } = {}) {
     stopCallTimer();
     stopDataStatsMonitor();
 
+    if (linkPingInterval) {
+        clearInterval(linkPingInterval);
+        linkPingInterval = null;
+    }
+
     if (linkCallSocket) {
         linkCallSocket.onclose = null;
         linkCallSocket.close();
@@ -2415,6 +2442,16 @@ function endCall({ notifyPeer = true, logStatus = "completed" } = {}) {
     if (!wasLink && (wasOutgoing || logStatus === "declined")) {
         const finalStatus = logStatus === "completed" && duration === 0 ? "cancelled" : logStatus;
         recordCallHistory(contact, callType, finalStatus, duration, bytesUsed);
+    }
+
+    // If a guest finishes a one-tap Call Link and isn't signed in, clear ?join= and offer Register
+    if (wasLink && !authToken) {
+        try {
+            window.history.replaceState({}, document.title, window.location.pathname);
+        } catch (err) {
+            // Ignore
+        }
+        openAuthModal("register");
     }
 }
 
@@ -2791,11 +2828,37 @@ function disconnectUserSignalSocket() {
         clearTimeout(userSignalReconnectTimer);
         userSignalReconnectTimer = null;
     }
+    if (userSignalPingInterval) {
+        clearInterval(userSignalPingInterval);
+        userSignalPingInterval = null;
+    }
     if (userSignalSocket) {
         userSignalSocket.onclose = null;
         userSignalSocket.close();
         userSignalSocket = null;
     }
+}
+
+function ensureUserSignalSocketReady(timeoutMs = 4000) {
+    if (!authToken || !navigator.onLine) return Promise.resolve(false);
+    if (userSignalSocket && userSignalSocket.readyState === WebSocket.OPEN) {
+        return Promise.resolve(true);
+    }
+    if (!userSignalSocket || userSignalSocket.readyState === WebSocket.CLOSED || userSignalSocket.readyState === WebSocket.CLOSING) {
+        connectUserSignalWebSocket();
+    }
+    return new Promise((resolve) => {
+        const start = Date.now();
+        const check = setInterval(() => {
+            if (userSignalSocket && userSignalSocket.readyState === WebSocket.OPEN) {
+                clearInterval(check);
+                resolve(true);
+            } else if (Date.now() - start >= timeoutMs) {
+                clearInterval(check);
+                resolve(false);
+            }
+        }, 120);
+    });
 }
 
 function connectUserSignalWebSocket() {
@@ -2809,12 +2872,22 @@ function connectUserSignalWebSocket() {
 
         socket.onopen = () => {
             updateConnectionUI(true);
+            // 25s heartbeat keeps mobile & Render proxy WebSockets alive for incoming calls
+            userSignalPingInterval = setInterval(() => {
+                if (userSignalSocket && userSignalSocket.readyState === WebSocket.OPEN) {
+                    userSignalSocket.send('{"type":"ping"}');
+                }
+            }, 25000);
         };
 
         socket.onmessage = (event) => {
             try {
                 const payload = JSON.parse(event.data);
-                if (payload.type === "call-offer") {
+                if (payload.type === "pong") return;
+
+                if (payload.type === "contacts-updated") {
+                    fetchContactsFromServer().then(() => renderSidebar());
+                } else if (payload.type === "call-offer") {
                     handleIncomingOffer(payload);
                 } else if (payload.type === "call-ringing") {
                     if (callState.status === "calling") {
@@ -2822,9 +2895,15 @@ function connectUserSignalWebSocket() {
                         callState.statusNote = "";
                         renderCallOverlay();
                     }
+                } else if (payload.type === "call-unregistered") {
+                    if (callState.status === "calling") {
+                        stopRingingSound();
+                        callState.statusNote = "Not on BioChat yet — disconnect & send a Free Call Link instead";
+                        renderCallOverlay();
+                    }
                 } else if (payload.type === "call-offline") {
                     if (callState.status === "calling") {
-                        callState.statusNote = "Contact offline · Waiting (push alert sent)";
+                        callState.statusNote = "Contact is offline — ask them to open BioChat (push alert sent)";
                         renderCallOverlay();
                     }
                 } else if (payload.type === "call-answer") {
@@ -2842,8 +2921,12 @@ function connectUserSignalWebSocket() {
         };
 
         socket.onclose = () => {
+            if (userSignalPingInterval) {
+                clearInterval(userSignalPingInterval);
+                userSignalPingInterval = null;
+            }
             if (navigator.onLine && authToken) {
-                userSignalReconnectTimer = setTimeout(connectUserSignalWebSocket, 4000);
+                userSignalReconnectTimer = setTimeout(connectUserSignalWebSocket, 3000);
             }
         };
     } catch (err) {
@@ -2855,6 +2938,10 @@ function disconnectActiveSocket() {
     if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
+    }
+    if (roomPingInterval) {
+        clearInterval(roomPingInterval);
+        roomPingInterval = null;
     }
     if (activeSocket) {
         activeSocket.onclose = null;
@@ -2875,11 +2962,17 @@ function connectRoomWebSocket(roomSlug) {
         socket.onopen = () => {
             updateConnectionUI(true);
             syncPendingQueue();
+            roomPingInterval = setInterval(() => {
+                if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+                    activeSocket.send('{"type":"ping"}');
+                }
+            }, 25000);
         };
 
         socket.onmessage = (event) => {
             try {
                 const payload = JSON.parse(event.data);
+                if (payload.type === "pong") return;
                 if (payload.type === "message" && payload.data) {
                     mergeMessageIntoRoom(roomSlug, { ...payload.data, status: "sent" });
                 } else if (payload.type === "delete" && payload.id) {
@@ -2911,15 +3004,31 @@ function connectRoomWebSocket(roomSlug) {
         socket.onerror = () => updateConnectionUI(false);
 
         socket.onclose = () => {
+            if (roomPingInterval) {
+                clearInterval(roomPingInterval);
+                roomPingInterval = null;
+            }
             updateConnectionUI(false);
             if (navigator.onLine && activeRoomSlug === roomSlug) {
-                reconnectTimer = setTimeout(() => connectRoomWebSocket(activeRoomSlug), 4000);
+                reconnectTimer = setTimeout(() => connectRoomWebSocket(activeRoomSlug), 3500);
             }
         };
     } catch (err) {
         updateConnectionUI(false);
     }
 }
+
+document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && navigator.onLine && authToken) {
+        if (!userSignalSocket || userSignalSocket.readyState !== WebSocket.OPEN) {
+            connectUserSignalWebSocket();
+        }
+        if (activeRoomSlug && (!activeSocket || activeSocket.readyState !== WebSocket.OPEN)) {
+            connectRoomWebSocket(activeRoomSlug);
+        }
+        fetchContactsFromServer().then(() => renderSidebar());
+    }
+});
 
 function showTypingIndicator(username) {
     if (!typingIndicatorEl || !typingTextEl) return;
