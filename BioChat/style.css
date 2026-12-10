@@ -119,6 +119,23 @@ body {
     border-bottom-color: rgba(16, 185, 129, 0.3);
 }
 
+.banner-retry-btn {
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid currentColor;
+    background: transparent;
+    color: inherit;
+    font-family: var(--font-main);
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.banner-retry-btn:hover {
+    background: rgba(0, 0, 0, 0.08);
+}
+
 /* ========== 3. SPLIT-SCREEN APP SHELL ========== */
 .chat-app {
     display: flex;

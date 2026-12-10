@@ -1468,25 +1468,32 @@ async def websocket_endpoint(websocket: WebSocket, room_slug: str, username: str
 # ========== SERVE FRONTEND, PWA MANIFEST & SERVICE WORKER ON SAME ORIGIN ==========
 
 
+NO_CACHE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
 @app.api_route("/", methods=["GET", "HEAD"])
 @app.get("/index.html")
 def serve_index():
-    return FileResponse(BASE_DIR / "index.html")
+    return FileResponse(BASE_DIR / "index.html", headers=NO_CACHE_HEADERS)
 
 
 @app.get("/style.css")
 def serve_css():
-    return FileResponse(BASE_DIR / "style.css", media_type="text/css")
+    return FileResponse(BASE_DIR / "style.css", media_type="text/css", headers=NO_CACHE_HEADERS)
 
 
 @app.get("/script.js")
 def serve_js():
-    return FileResponse(BASE_DIR / "script.js", media_type="application/javascript")
+    return FileResponse(BASE_DIR / "script.js", media_type="application/javascript", headers=NO_CACHE_HEADERS)
 
 
 @app.get("/sw.js")
 def serve_sw():
-    return FileResponse(BASE_DIR / "sw.js", media_type="application/javascript")
+    return FileResponse(BASE_DIR / "sw.js", media_type="application/javascript", headers=NO_CACHE_HEADERS)
 
 
 @app.get("/manifest.json")

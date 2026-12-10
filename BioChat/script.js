@@ -44,6 +44,7 @@ let rtcConfig = {
 const chatAppEl = document.querySelector(".chat-app");
 const connectionBanner = document.getElementById("connection-banner");
 const connectionText = document.getElementById("connection-text");
+const retryConnectionBtn = document.getElementById("retry-connection-btn");
 
 const addContactBtn = document.getElementById("add-contact-btn");
 const sidebarAddContactBtn = document.getElementById("sidebar-add-contact-btn");
@@ -247,6 +248,7 @@ let roomOnlineUsers = [];
 let activeSocket = null;
 let reconnectTimer = null;
 let roomPingInterval = null;
+let roomHttpPollInterval = null;
 let userSignalSocket = null;
 let userSignalReconnectTimer = null;
 let userSignalPingInterval = null;
@@ -1104,6 +1106,62 @@ function scheduleServerWakePoll() {
             updateConnectionUI(false);
         }
     }, 3500);
+}
+
+function stopRoomHttpFallbackPoll() {
+    if (roomHttpPollInterval) {
+        clearInterval(roomHttpPollInterval);
+        roomHttpPollInterval = null;
+    }
+}
+
+function startRoomHttpFallbackPoll(roomSlug) {
+    stopRoomHttpFallbackPoll();
+    if (!roomSlug || !navigator.onLine) return;
+    roomHttpPollInterval = setInterval(async () => {
+        if (activeRoomSlug !== roomSlug || !navigator.onLine) {
+            stopRoomHttpFallbackPoll();
+            return;
+        }
+        // Stop HTTP polling once live WebSocket is open again
+        if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+            stopRoomHttpFallbackPoll();
+            return;
+        }
+        await fetchRoomMessages(roomSlug);
+        await syncPendingQueue();
+    }, 5000);
+}
+
+async function verifyServerReachableOrWake() {
+    if (!navigator.onLine) {
+        updateConnectionUI(false);
+        return false;
+    }
+    try {
+        const res = await fetch(`${API_BASE_URL}/health`, { cache: "no-store" });
+        if (res.ok) {
+            updateConnectionUI(true);
+            return true;
+        }
+    } catch (err) {
+        // Fall through to wake poll
+    }
+    scheduleServerWakePoll();
+    return false;
+}
+
+if (retryConnectionBtn) {
+    retryConnectionBtn.addEventListener("click", async () => {
+        retryConnectionBtn.disabled = true;
+        retryConnectionBtn.textContent = "Checking...";
+        const ok = await verifyServerReachableOrWake();
+        if (ok && authToken && currentUser) {
+            await bootstrapAuthenticatedApp();
+        }
+        retryConnectionBtn.disabled = false;
+        retryConnectionBtn.textContent = "Retry";
+    });
 }
 
 function updatePendingBadge() {
@@ -3676,6 +3734,7 @@ function connectRoomWebSocket(roomSlug) {
         activeSocket = socket;
 
         socket.onopen = () => {
+            stopRoomHttpFallbackPoll();
             updateConnectionUI(true);
             syncPendingQueue();
             roomPingInterval = setInterval(() => {
@@ -3724,9 +3783,9 @@ function connectRoomWebSocket(roomSlug) {
         };
 
         socket.onerror = () => {
-            if (!userSignalSocket || userSignalSocket.readyState !== WebSocket.OPEN) {
-                scheduleServerWakePoll();
-            }
+            // Do not falsely mark server offline if HTTPS still works (common on mobile 3G/4G proxies)
+            startRoomHttpFallbackPoll(roomSlug);
+            verifyServerReachableOrWake();
         };
 
         socket.onclose = () => {
@@ -3734,11 +3793,12 @@ function connectRoomWebSocket(roomSlug) {
                 clearInterval(roomPingInterval);
                 roomPingInterval = null;
             }
-            if (!userSignalSocket || userSignalSocket.readyState !== WebSocket.OPEN) {
-                updateConnectionUI(false);
-            }
             if (navigator.onLine && activeRoomSlug === roomSlug) {
+                startRoomHttpFallbackPoll(roomSlug);
+                verifyServerReachableOrWake();
                 reconnectTimer = setTimeout(() => connectRoomWebSocket(activeRoomSlug), 3500);
+            } else {
+                updateConnectionUI(false);
             }
         };
     } catch (err) {
@@ -4096,8 +4156,9 @@ window.addEventListener("online", async () => {
 window.addEventListener("offline", () => updateConnectionUI(false));
 
 if ("serviceWorker" in navigator && window.location.protocol.startsWith("http")) {
-    navigator.serviceWorker.register("sw.js").then((reg) => {
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {
         swRegistration = reg;
+        reg.update().catch(() => {});
         if (authToken && typeof Notification !== "undefined" && Notification.permission === "granted") {
             subscribeToWebPush();
         }
