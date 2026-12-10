@@ -71,6 +71,7 @@ class User(SQLModel, table=True):
     phone: str = Field(index=True, unique=True)
     display_name: str
     password_hash: str
+    avatar_url: str | None = Field(default=None)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -99,10 +100,17 @@ class DeleteAccountRequest(SQLModel):
     password: str
 
 
+class ProfileUpdateRequest(SQLModel):
+    display_name: str | None = None
+    avatar_url: str | None = None
+    clear_avatar: bool = False
+
+
 class UserPublic(SQLModel):
     id: int
     phone: str
     display_name: str
+    avatar_url: str | None = None
     created_at: datetime
 
 
@@ -134,6 +142,7 @@ class ContactPublic(SQLModel):
     phone: str
     room_slug: str
     is_registered: bool = False
+    avatar_url: str | None = None
     created_at: datetime
 
 
@@ -227,6 +236,8 @@ class ChatMessageCreate(SQLModel):
     reply_to_sender: str | None = None
     reply_to_content: str | None = None
     msg_type: str = "text"
+    audio_data: str | None = None
+    audio_duration: int | None = None
 
 
 class ChatMessage(SQLModel, table=True):
@@ -238,6 +249,8 @@ class ChatMessage(SQLModel, table=True):
     reply_to_sender: str | None = Field(default=None)
     reply_to_content: str | None = Field(default=None)
     msg_type: str = Field(default="text")
+    audio_data: str | None = Field(default=None)
+    audio_duration: int | None = Field(default=None)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -482,21 +495,24 @@ def send_web_push_to_phone(
 
 
 def ensure_message_columns() -> None:
-    """Safely add newer ChatMessage columns on existing databases."""
-    columns = (
-        ("reply_to_sender", "VARCHAR(100)"),
-        ("reply_to_content", "TEXT"),
-        ("msg_type", "VARCHAR(32) DEFAULT 'text'"),
+    """Safely add newer columns on existing databases."""
+    migrations = (
+        ("chatmessage", "reply_to_sender", "VARCHAR(100)"),
+        ("chatmessage", "reply_to_content", "TEXT"),
+        ("chatmessage", "msg_type", "VARCHAR(32) DEFAULT 'text'"),
+        ("chatmessage", "audio_data", "TEXT"),
+        ("chatmessage", "audio_duration", "INTEGER"),
+        ("users", "avatar_url", "TEXT"),
     )
-    for col_name, col_type in columns:
+    for table_name, col_name, col_type in migrations:
         try:
             with engine.begin() as conn:
                 if conn.dialect.name == "postgresql":
                     conn.execute(
-                        text(f"ALTER TABLE chatmessage ADD COLUMN IF NOT EXISTS {col_name} {col_type}")
+                        text(f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {col_name} {col_type}")
                     )
                 else:
-                    conn.execute(text(f"ALTER TABLE chatmessage ADD COLUMN {col_name} {col_type}"))
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type}"))
         except Exception:
             pass
 
@@ -644,6 +660,7 @@ def to_public_user(user: User) -> UserPublic:
         id=user.id or 0,
         phone=user.phone,
         display_name=user.display_name,
+        avatar_url=user.avatar_url,
         created_at=user.created_at,
     )
 
@@ -698,6 +715,44 @@ def login_user(payload: LoginRequest, session: Session = Depends(get_session)):
 
 @app.get("/auth/me", response_model=UserPublic)
 def get_me(current_user: User = Depends(get_current_user)):
+    return to_public_user(current_user)
+
+
+@app.put("/auth/profile", response_model=UserPublic)
+async def update_profile(
+    payload: ProfileUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    if payload.display_name is not None:
+        clean_name = payload.display_name.strip()
+        if not clean_name or len(clean_name) > 24:
+            raise HTTPException(status_code=400, detail="Display name must be between 1 and 24 characters.")
+        current_user.display_name = clean_name
+
+    if payload.clear_avatar:
+        current_user.avatar_url = None
+    elif payload.avatar_url is not None:
+        avatar = payload.avatar_url.strip()
+        if not avatar.startswith("data:image/"):
+            raise HTTPException(status_code=400, detail="Profile image must be a valid image.")
+        if len(avatar) > 260_000:
+            raise HTTPException(status_code=400, detail="Profile image is too large. Please pick a smaller photo.")
+        current_user.avatar_url = avatar
+
+    session.add(current_user)
+    session.commit()
+    session.refresh(current_user)
+
+    # Notify contacts who have this user saved so their sidebar/header avatar updates live
+    linked_contacts = session.exec(
+        select(Contact).where(Contact.contact_user_id == current_user.id)
+    ).all()
+    for c in linked_contacts:
+        owner = session.get(User, c.owner_user_id)
+        if owner:
+            await user_signals.send_to_phone(owner.phone, {"type": "contacts-updated"})
+
     return to_public_user(current_user)
 
 
@@ -787,17 +842,19 @@ def build_dm_room_slug(phone_a: str, phone_b: str) -> str:
 
 
 def to_public_contact(contact: Contact, session: Session) -> ContactPublic:
-    is_registered = contact.contact_user_id is not None
-    if not is_registered:
-        found = find_user_by_phone(session, contact.phone)
-        if found:
-            is_registered = True
+    target_user: User | None = None
+    if contact.contact_user_id is not None:
+        target_user = session.get(User, contact.contact_user_id)
+    if not target_user:
+        target_user = find_user_by_phone(session, contact.phone)
+
     return ContactPublic(
         id=contact.id or 0,
         name=contact.name,
         phone=contact.phone,
         room_slug=contact.room_slug,
-        is_registered=is_registered,
+        is_registered=target_user is not None,
+        avatar_url=target_user.avatar_url if target_user else None,
         created_at=contact.created_at,
     )
 
@@ -1180,6 +1237,12 @@ async def create_room_message(
         if existing:
             return existing
 
+    if payload.audio_data:
+        if not payload.audio_data.startswith("data:audio/"):
+            raise HTTPException(status_code=400, detail="Invalid voice note audio format.")
+        if len(payload.audio_data) > 750_000:
+            raise HTTPException(status_code=400, detail="Voice note is too large. Keep recordings under 2 minutes.")
+
     msg = ChatMessage(
         room_slug=room_slug,
         sender=sender,
@@ -1188,6 +1251,8 @@ async def create_room_message(
         reply_to_sender=payload.reply_to_sender,
         reply_to_content=payload.reply_to_content,
         msg_type=payload.msg_type or "text",
+        audio_data=payload.audio_data,
+        audio_duration=payload.audio_duration,
     )
     session.add(msg)
     session.commit()
@@ -1206,6 +1271,8 @@ async def create_room_message(
                 "reply_to_sender": msg.reply_to_sender,
                 "reply_to_content": msg.reply_to_content,
                 "msg_type": msg.msg_type,
+                "audio_data": msg.audio_data,
+                "audio_duration": msg.audio_duration,
                 "created_at": msg.created_at.isoformat(),
             },
         },
@@ -1252,6 +1319,7 @@ SIGNALING_TYPES = {
     "call-end",
     "call-ready",
     "call-audio",
+    "call-video",
 }
 
 
@@ -1378,6 +1446,16 @@ async def websocket_endpoint(websocket: WebSocket, room_slug: str, username: str
                 await manager.broadcast(
                     room_slug,
                     {"type": "typing", "username": data.get("username") or username},
+                    exclude=websocket,
+                )
+            elif msg_type == "recording":
+                await manager.broadcast(
+                    room_slug,
+                    {
+                        "type": "recording",
+                        "username": data.get("username") or username,
+                        "active": bool(data.get("active", True)),
+                    },
                     exclude=websocket,
                 )
             elif msg_type in SIGNALING_TYPES:

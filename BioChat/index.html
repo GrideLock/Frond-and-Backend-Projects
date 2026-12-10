@@ -157,7 +157,12 @@
                     <button type="button" id="mobile-back-btn" class="icon-btn mobile-only" aria-label="Back to contacts">
                         <i class="ri-arrow-left-line"></i>
                     </button>
-                    <div class="avatar" id="active-room-avatar">C</div>
+                    <div class="avatar-wrap">
+                        <div class="avatar" id="active-room-avatar">C</div>
+                        <span id="active-recording-mic-badge" class="recording-mic-badge hidden" title="Recording audio">
+                            <i class="ri-mic-fill"></i>
+                        </span>
+                    </div>
                     <div class="active-chat-meta">
                         <h2 id="active-room-name">Contact</h2>
                         <p id="active-room-status" class="room-status">Offline cache</p>
@@ -207,6 +212,24 @@
             <!-- Emoji Picker Popover -->
             <div id="emoji-picker" class="emoji-picker hidden" role="dialog" aria-label="Emoji picker"></div>
 
+            <!-- Voice Note Recording Bar (Shown while recording low-data audio) -->
+            <div id="recording-bar" class="recording-bar hidden" role="status">
+                <div class="recording-bar-left">
+                    <span class="rec-live-dot"></span>
+                    <i class="ri-mic-fill rec-mic-icon"></i>
+                    <span id="recording-timer" class="recording-timer">00:00</span>
+                    <span class="rec-lowdata-tag">12 kbps Low Data</span>
+                </div>
+                <div class="recording-bar-actions">
+                    <button type="button" id="cancel-recording-btn" class="icon-btn rec-cancel-btn" title="Cancel recording" aria-label="Cancel voice note">
+                        <i class="ri-delete-bin-line"></i>
+                    </button>
+                    <button type="button" id="send-recording-btn" class="send-btn" title="Send voice note" aria-label="Send voice note">
+                        <i class="ri-send-plane-2-fill"></i>
+                    </button>
+                </div>
+            </div>
+
             <!-- Bottom Message Input Composer -->
             <form id="message-form" class="message-composer">
                 <button type="button" id="emoji-btn" class="icon-btn" title="Emoji" aria-label="Insert emoji">
@@ -219,6 +242,9 @@
                     autocomplete="off"
                     required
                 >
+                <button type="button" id="voice-note-btn" class="icon-btn voice-note-btn" title="Record Low-Data Voice Note" aria-label="Record voice note">
+                    <i class="ri-mic-line"></i>
+                </button>
                 <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">
                     <i class="ri-send-plane-2-fill"></i>
                 </button>
@@ -234,6 +260,7 @@
     <!-- Video Background Layer (Shown for Video Calls) -->
     <div id="call-video-stage" class="call-video-stage hidden">
         <video id="remote-video" autoplay playsinline></video>
+        <img id="remote-video-relay" class="remote-video-relay hidden" alt="Live remote video">
         <video id="local-video" autoplay playsinline muted></video>
     </div>
     <audio id="remote-audio" autoplay></audio>
@@ -305,6 +332,12 @@
                         <i class="ri-vidicon-line"></i>
                     </button>
                     <span id="camera-call-label">Camera</span>
+                </div>
+                <div id="flip-camera-wrap" class="call-dock-item hidden">
+                    <button type="button" id="flip-camera-btn" class="call-round-btn neutral" title="Flip front/back camera" aria-label="Switch camera">
+                        <i class="ri-camera-switch-line"></i>
+                    </button>
+                    <span>Flip</span>
                 </div>
                 <div class="call-dock-item">
                     <button type="button" id="disconnect-call-btn" class="call-round-btn danger" title="Disconnect call" aria-label="Disconnect call">
@@ -540,14 +573,36 @@
     </div>
 </div>
 
-<!-- 9. Account & Privacy Settings Modal (Store-Required Delete Account + Privacy) -->
+<!-- 9. Account & Profile Settings Modal (Profile Photo + Display Name + Privacy + Delete Account) -->
 <div id="account-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="account-modal-name">
-    <div class="modal-card">
+    <div class="modal-card modal-card-scroll">
         <div class="modal-brand">
-            <div class="avatar info-avatar" id="account-modal-avatar">U</div>
+            <div class="profile-avatar-picker">
+                <div class="avatar info-avatar" id="account-modal-avatar">U</div>
+                <button type="button" id="change-avatar-btn" class="avatar-edit-badge" title="Upload profile photo" aria-label="Upload profile photo">
+                    <i class="ri-camera-line"></i>
+                </button>
+                <input type="file" id="avatar-file-input" accept="image/*" class="hidden">
+            </div>
             <h2 id="account-modal-name">Your Account</h2>
         </div>
         <p id="account-modal-phone" class="modal-subtitle"></p>
+
+        <form id="profile-update-form" class="modal-form profile-edit-box">
+            <div class="input-with-icon">
+                <i class="ri-user-3-line"></i>
+                <input type="text" id="profile-name-input" placeholder="Display name" maxlength="24" required>
+            </div>
+            <div class="modal-actions-row">
+                <button type="button" id="remove-avatar-btn" class="secondary-btn hidden">
+                    <i class="ri-image-line"></i> Remove Photo
+                </button>
+                <button type="submit" id="save-profile-btn" class="primary-btn">
+                    <i class="ri-save-line"></i> Save Profile
+                </button>
+            </div>
+            <div id="profile-status-msg" class="profile-status-msg hidden" role="status"></div>
+        </form>
 
         <div class="account-links-box">
             <a href="/privacy" target="_blank" rel="noopener" class="secondary-btn">

@@ -72,6 +72,13 @@ const accountModal = document.getElementById("account-modal");
 const accountModalAvatar = document.getElementById("account-modal-avatar");
 const accountModalName = document.getElementById("account-modal-name");
 const accountModalPhone = document.getElementById("account-modal-phone");
+const changeAvatarBtn = document.getElementById("change-avatar-btn");
+const avatarFileInput = document.getElementById("avatar-file-input");
+const profileUpdateForm = document.getElementById("profile-update-form");
+const profileNameInput = document.getElementById("profile-name-input");
+const removeAvatarBtn = document.getElementById("remove-avatar-btn");
+const saveProfileBtn = document.getElementById("save-profile-btn");
+const profileStatusMsg = document.getElementById("profile-status-msg");
 const deleteAccountErrorEl = document.getElementById("delete-account-error");
 const deleteAccountForm = document.getElementById("delete-account-form");
 const deleteAccountPasswordInput = document.getElementById("delete-account-password");
@@ -87,6 +94,7 @@ const emptyChatState = document.getElementById("empty-chat-state");
 const activeChatView = document.getElementById("active-chat-view");
 const mobileBackBtn = document.getElementById("mobile-back-btn");
 const activeRoomAvatarEl = document.getElementById("active-room-avatar");
+const activeRecordingMicBadge = document.getElementById("active-recording-mic-badge");
 const activeRoomNameEl = document.getElementById("active-room-name");
 const activeRoomStatusEl = document.getElementById("active-room-status");
 const pendingSyncBadge = document.getElementById("pending-sync-badge");
@@ -108,6 +116,7 @@ const callTimerEl = document.getElementById("call-timer");
 const callDataStatsEl = document.getElementById("call-data-stats");
 const callVideoStage = document.getElementById("call-video-stage");
 const remoteVideo = document.getElementById("remote-video");
+const remoteVideoRelay = document.getElementById("remote-video-relay");
 const localVideo = document.getElementById("local-video");
 const remoteAudio = document.getElementById("remote-audio");
 const incomingCallControls = document.getElementById("incoming-call-controls");
@@ -121,6 +130,8 @@ const muteCallLabel = document.getElementById("mute-call-label");
 const cameraCallWrap = document.getElementById("camera-call-wrap");
 const cameraCallBtn = document.getElementById("camera-call-btn");
 const cameraCallLabel = document.getElementById("camera-call-label");
+const flipCameraWrap = document.getElementById("flip-camera-wrap");
+const flipCameraBtn = document.getElementById("flip-camera-btn");
 const disconnectCallBtn = document.getElementById("disconnect-call-btn");
 
 // Call Link Modals
@@ -153,6 +164,11 @@ const emojiPickerEl = document.getElementById("emoji-picker");
 const messageForm = document.getElementById("message-form");
 const messageInput = document.getElementById("message-input");
 const emojiBtn = document.getElementById("emoji-btn");
+const voiceNoteBtn = document.getElementById("voice-note-btn");
+const recordingBar = document.getElementById("recording-bar");
+const recordingTimerEl = document.getElementById("recording-timer");
+const cancelRecordingBtn = document.getElementById("cancel-recording-btn");
+const sendRecordingBtn = document.getElementById("send-recording-btn");
 
 const addContactModal = document.getElementById("add-contact-modal");
 const addContactForm = document.getElementById("add-contact-form");
@@ -238,9 +254,24 @@ let linkCallSocket = null;
 let linkPingInterval = null;
 
 let typingTimeout = null;
+let recordingClearTimeout = null;
+let recordingRooms = {}; // { roomSlug: username }
 let lastTypingSentAt = 0;
 let serverOnline = false;
 let replyingTo = null;
+let pendingProfileAvatarData = undefined; // undefined = unchanged, null = cleared, string = new dataURL
+
+// Low-data voice note recorder state (12 kbps Opus)
+let voiceRecorder = {
+    active: false,
+    mediaRecorder: null,
+    stream: null,
+    chunks: [],
+    seconds: 0,
+    timerInterval: null,
+    pingInterval: null,
+    cancelled: false
+};
 
 let selectedLinkCallType = "audio";
 let createdCallLinkInfo = null;
@@ -255,9 +286,11 @@ let callState = {
     contact: null,  // { name, phone, room_slug }
     peerConnection: null,
     localStream: null,
+    remoteStream: null,
     localMediaPromise: null,
     pendingIceCandidates: [],
     incomingOffer: null,
+    facingMode: "user",
     muted: false,
     cameraOff: false,
     minimized: false,
@@ -271,6 +304,7 @@ let callState = {
     relayAudioCtx: null,
     relaySource: null,
     relayProcessor: null,
+    relayVideoInterval: null,
     relayNextPlayTime: 0,
     isOutgoing: true,
     statusNote: ""
@@ -357,6 +391,43 @@ function buildDmRoomSlug(phoneA, phoneB) {
 
 function getActiveContact() {
     return contacts.find(c => c.room_slug === activeRoomSlug) || null;
+}
+
+function renderAvatarContent(el, name, avatarUrl) {
+    if (!el) return;
+    el.innerHTML = "";
+    if (avatarUrl && typeof avatarUrl === "string" && avatarUrl.startsWith("data:image/")) {
+        const img = document.createElement("img");
+        img.src = avatarUrl;
+        img.alt = name || "User";
+        el.appendChild(img);
+    } else {
+        el.textContent = (name || "?").charAt(0).toUpperCase();
+    }
+}
+
+function compressImageToAvatarDataUrl(file, size = 160) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("Could not read image file."));
+        reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => reject(new Error("Invalid image file."));
+            img.onload = () => {
+                const canvas = document.createElement("canvas");
+                canvas.width = size;
+                canvas.height = size;
+                const ctx = canvas.getContext("2d");
+                const minDim = Math.min(img.width, img.height);
+                const sx = Math.floor((img.width - minDim) / 2);
+                const sy = Math.floor((img.height - minDim) / 2);
+                ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
+                resolve(canvas.toDataURL("image/jpeg", 0.78));
+            };
+            img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+    });
 }
 
 function urlBase64ToUint8Array(base64String) {
@@ -557,7 +628,7 @@ function clearAuthError() {
 function updateUserUI() {
     const displayName = currentUser || "Guest";
     if (currentUsernameEl) currentUsernameEl.textContent = displayName;
-    if (currentUserAvatarEl) currentUserAvatarEl.textContent = displayName.charAt(0).toUpperCase();
+    renderAvatarContent(currentUserAvatarEl, displayName, authUser ? authUser.avatar_url : null);
     if (currentUserPhoneEl) {
         if (authUser && authUser.phone) {
             currentUserPhoneEl.textContent = authUser.phone;
@@ -783,14 +854,25 @@ if (authForm) {
 
 if (logoutBtn) logoutBtn.addEventListener("click", handleLogout);
 
+function showProfileStatus(msg, isError = false) {
+    if (!profileStatusMsg) return;
+    profileStatusMsg.textContent = msg;
+    profileStatusMsg.classList.toggle("error", isError);
+    profileStatusMsg.classList.remove("hidden");
+}
+
 function openAccountModal() {
     if (!authUser || !authToken || !accountModal) {
         openAuthModal("login");
         return;
     }
-    if (accountModalAvatar) accountModalAvatar.textContent = (currentUser || "U").charAt(0).toUpperCase();
+    pendingProfileAvatarData = undefined;
+    renderAvatarContent(accountModalAvatar, currentUser || "U", authUser.avatar_url);
     if (accountModalName) accountModalName.textContent = currentUser || "Your Account";
     if (accountModalPhone) accountModalPhone.textContent = authUser.phone || "";
+    if (profileNameInput) profileNameInput.value = currentUser || "";
+    if (removeAvatarBtn) removeAvatarBtn.classList.toggle("hidden", !authUser.avatar_url);
+    if (profileStatusMsg) profileStatusMsg.classList.add("hidden");
     if (deleteAccountErrorEl) {
         deleteAccountErrorEl.textContent = "";
         deleteAccountErrorEl.classList.add("hidden");
@@ -802,6 +884,85 @@ function openAccountModal() {
 function closeAccountModal() {
     if (accountModal) accountModal.classList.add("hidden");
     if (deleteAccountPasswordInput) deleteAccountPasswordInput.value = "";
+    if (avatarFileInput) avatarFileInput.value = "";
+    pendingProfileAvatarData = undefined;
+}
+
+if (changeAvatarBtn && avatarFileInput) {
+    changeAvatarBtn.addEventListener("click", () => avatarFileInput.click());
+    avatarFileInput.addEventListener("change", async () => {
+        const file = avatarFileInput.files && avatarFileInput.files[0];
+        if (!file) return;
+        try {
+            const compressed = await compressImageToAvatarDataUrl(file, 160);
+            pendingProfileAvatarData = compressed;
+            renderAvatarContent(accountModalAvatar, currentUser || "U", compressed);
+            if (removeAvatarBtn) removeAvatarBtn.classList.remove("hidden");
+            showProfileStatus("Photo ready — click Save Profile to apply.");
+        } catch (err) {
+            showProfileStatus("Could not load that image. Please try another photo.", true);
+        }
+    });
+}
+
+if (removeAvatarBtn) {
+    removeAvatarBtn.addEventListener("click", () => {
+        pendingProfileAvatarData = null;
+        renderAvatarContent(accountModalAvatar, currentUser || "U", null);
+        removeAvatarBtn.classList.add("hidden");
+        showProfileStatus("Photo cleared — click Save Profile to apply.");
+    });
+}
+
+if (profileUpdateForm) {
+    profileUpdateForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const newName = profileNameInput ? profileNameInput.value.trim() : "";
+        if (!newName) {
+            showProfileStatus("Display name cannot be empty.", true);
+            return;
+        }
+        if (saveProfileBtn) {
+            saveProfileBtn.disabled = true;
+            saveProfileBtn.textContent = "Saving...";
+        }
+
+        try {
+            const payload = { display_name: newName };
+            if (pendingProfileAvatarData === null) {
+                payload.clear_avatar = true;
+            } else if (typeof pendingProfileAvatarData === "string") {
+                payload.avatar_url = pendingProfileAvatarData;
+            }
+
+            const response = await fetch(`${API_BASE_URL}/auth/profile`, {
+                method: "PUT",
+                headers: getAuthHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify(payload)
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                showProfileStatus(data.detail || "Could not update profile.", true);
+                return;
+            }
+
+            saveAuthSession(authToken, data);
+            pendingProfileAvatarData = undefined;
+            if (accountModalName) accountModalName.textContent = data.display_name;
+            renderAvatarContent(accountModalAvatar, data.display_name, data.avatar_url);
+            if (removeAvatarBtn) removeAvatarBtn.classList.toggle("hidden", !data.avatar_url);
+            renderSidebar();
+            if (activeRoomSlug) renderMessages(activeRoomSlug);
+            showProfileStatus("Profile updated!");
+        } catch (err) {
+            showProfileStatus("Server unreachable. Check your connection.", true);
+        } finally {
+            if (saveProfileBtn) {
+                saveProfileBtn.disabled = false;
+                saveProfileBtn.innerHTML = '<i class="ri-save-line"></i> Save Profile';
+            }
+        }
+    });
 }
 
 if (accountSettingsBtn) accountSettingsBtn.addEventListener("click", openAccountModal);
@@ -943,7 +1104,10 @@ function renderWorkspaceState() {
 
     if (hasActiveContact) {
         if (activeRoomNameEl) activeRoomNameEl.textContent = contact.name;
-        if (activeRoomAvatarEl) activeRoomAvatarEl.textContent = contact.name.charAt(0).toUpperCase();
+        renderAvatarContent(activeRoomAvatarEl, contact.name, contact.avatar_url);
+        if (activeRecordingMicBadge) {
+            activeRecordingMicBadge.classList.toggle("hidden", !recordingRooms[contact.room_slug]);
+        }
         updateActiveContactStatusLine();
         updateCallHeaderButtons();
     } else if (chatAppEl) {
@@ -1001,13 +1165,26 @@ function renderContactList() {
         li.className = `chat-item${contact.room_slug === activeRoomSlug ? " active" : ""}`;
         li.dataset.room = contact.room_slug;
 
+        const isRecordingHere = Boolean(recordingRooms[contact.room_slug]);
+        const avatarWrap = document.createElement("div");
+        avatarWrap.className = "avatar-wrap";
+
         const avatar = document.createElement("div");
         avatar.className = "avatar";
-        avatar.textContent = contact.name.charAt(0).toUpperCase();
+        renderAvatarContent(avatar, contact.name, contact.avatar_url);
+        avatarWrap.appendChild(avatar);
 
-        const dot = document.createElement("span");
-        dot.className = `status-dot ${contact.is_registered ? "online" : "offline"}`;
-        avatar.appendChild(dot);
+        if (isRecordingHere) {
+            const micBadge = document.createElement("span");
+            micBadge.className = "recording-mic-badge";
+            micBadge.title = "Recording audio";
+            micBadge.innerHTML = '<i class="ri-mic-fill"></i>';
+            avatarWrap.appendChild(micBadge);
+        } else {
+            const dot = document.createElement("span");
+            dot.className = `status-dot ${contact.is_registered ? "online" : "offline"}`;
+            avatarWrap.appendChild(dot);
+        }
 
         const info = document.createElement("div");
         info.className = "chat-item-info";
@@ -1031,7 +1208,7 @@ function renderContactList() {
 
         const preview = document.createElement("p");
         preview.className = "chat-preview";
-        preview.textContent = previewText;
+        preview.textContent = isRecordingHere ? "🎙️ Recording audio..." : previewText;
 
         bottom.appendChild(preview);
 
@@ -1045,7 +1222,7 @@ function renderContactList() {
         info.appendChild(top);
         info.appendChild(bottom);
 
-        li.appendChild(avatar);
+        li.appendChild(avatarWrap);
         li.appendChild(info);
 
         li.addEventListener("click", () => selectContact(contact.room_slug, true));
@@ -1293,7 +1470,7 @@ function openContactInfoModal() {
     const contact = getActiveContact();
     if (!contact || !contactInfoModal) return;
 
-    if (contactInfoAvatar) contactInfoAvatar.textContent = contact.name.charAt(0).toUpperCase();
+    renderAvatarContent(contactInfoAvatar, contact.name, contact.avatar_url);
     if (contactInfoName) contactInfoName.textContent = contact.name;
     if (contactInfoPhone) contactInfoPhone.textContent = contact.phone;
     if (contactInfoRegBadge) {
@@ -1659,8 +1836,18 @@ async function acquireLocalMedia(callType) {
 
     const videoConstraints = callType === "video"
         ? (lowDataMode
-            ? { width: { ideal: 320, max: 480 }, height: { ideal: 240, max: 360 }, frameRate: { ideal: 12, max: 15 } }
-            : { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24 } })
+            ? {
+                facingMode: { ideal: callState.facingMode || "user" },
+                width: { ideal: 320, max: 480 },
+                height: { ideal: 240, max: 360 },
+                frameRate: { ideal: 12, max: 15 }
+            }
+            : {
+                facingMode: { ideal: callState.facingMode || "user" },
+                width: { ideal: 640 },
+                height: { ideal: 480 },
+                frameRate: { ideal: 24 }
+            })
         : false;
 
     try {
@@ -1798,9 +1985,45 @@ function startWsAudioRelay() {
 
         callState.relaySource = source;
         callState.relayProcessor = processor;
+        if (callState.type === "video") {
+            startWsVideoRelay();
+        }
     } catch (err) {
         console.warn("WebSocket audio relay init failed:", err);
     }
+}
+
+function startWsVideoRelay() {
+    if (callState.relayVideoInterval) clearInterval(callState.relayVideoInterval);
+    if (!localVideo || callState.type !== "video") return;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = 160;
+    canvas.height = 120;
+    const ctx = canvas.getContext("2d");
+
+    callState.relayVideoInterval = setInterval(() => {
+        if (!callState.wsRelayActive || callState.cameraOff || callState.status === "idle") return;
+        if (!localVideo.videoWidth || !localVideo.videoHeight) return;
+        try {
+            ctx.drawImage(localVideo, 0, 0, canvas.width, canvas.height);
+            const frame = canvas.toDataURL("image/jpeg", 0.45);
+            callState.bytesUsed += Math.floor(frame.length * 0.75);
+            sendCallSignal({ type: "call-video", data: frame });
+        } catch (err) {
+            // Ignore canvas capture error
+        }
+    }, 400); // ~2.5 fps ultra-low-data fallback video (~7 KB/s)
+}
+
+function handleRemoteVideoFrame(payload) {
+    if (!payload || !payload.data || callState.status === "idle") return;
+    if (remoteVideoRelay) {
+        remoteVideoRelay.src = payload.data;
+        remoteVideoRelay.classList.remove("hidden");
+    }
+    if (remoteVideo) remoteVideo.classList.add("hidden");
+    callState.bytesUsed += Math.floor(payload.data.length * 0.75);
 }
 
 function handleRemoteAudioChunk(payload) {
@@ -1849,6 +2072,15 @@ function stopWsAudioRelay() {
         clearTimeout(callState.iceFallbackTimer);
         callState.iceFallbackTimer = null;
     }
+    if (callState.relayVideoInterval) {
+        clearInterval(callState.relayVideoInterval);
+        callState.relayVideoInterval = null;
+    }
+    if (remoteVideoRelay) {
+        remoteVideoRelay.classList.add("hidden");
+        remoteVideoRelay.removeAttribute("src");
+    }
+    if (remoteVideo) remoteVideo.classList.remove("hidden");
     callState.wsRelayActive = false;
     callState.relayNextPlayTime = 0;
     if (callState.relayProcessor) {
@@ -2068,7 +2300,7 @@ function renderCallOverlay() {
     const isVideo = callState.type === "video";
     const isIncoming = callState.status === "incoming";
 
-    if (callPeerAvatar) callPeerAvatar.textContent = (peer.name || "C").charAt(0).toUpperCase();
+    renderAvatarContent(callPeerAvatar, peer.name || "C", peer.avatar_url);
     if (callPeerName) callPeerName.textContent = peer.name || "BioChat Call";
     if (callPeerPhone) callPeerPhone.textContent = peer.phone || (callState.mode === "link" ? "Free Wi-Fi Call Link" : "");
 
@@ -2095,6 +2327,7 @@ function renderCallOverlay() {
     if (incomingCallControls) incomingCallControls.classList.toggle("hidden", !isIncoming);
     if (activeCallControls) activeCallControls.classList.toggle("hidden", isIncoming);
     if (cameraCallWrap) cameraCallWrap.classList.toggle("hidden", !isVideo);
+    if (flipCameraWrap) flipCameraWrap.classList.toggle("hidden", !isVideo);
     if (callVideoStage) callVideoStage.classList.toggle("hidden", !isVideo || isIncoming);
     callOverlay.classList.toggle("video-connected", isVideo && callState.status === "connected");
 
@@ -2139,6 +2372,7 @@ function createPeerConnection() {
     if (typeof RTCPeerConnection === "undefined") return null;
 
     const pc = new RTCPeerConnection(rtcConfig);
+    callState.remoteStream = new MediaStream();
 
     pc.onicecandidate = (event) => {
         if (event.candidate) {
@@ -2147,17 +2381,32 @@ function createPeerConnection() {
     };
 
     pc.ontrack = (event) => {
+        if (event.track && callState.remoteStream) {
+            const exists = callState.remoteStream.getTracks().some(t => t.id === event.track.id);
+            if (!exists) {
+                callState.remoteStream.addTrack(event.track);
+            }
+        }
         const stream =
-            (event.streams && event.streams[0]) ||
-            (event.track ? new MediaStream([event.track]) : null);
+            (event.streams && event.streams[0] && event.streams[0].getTracks().length >= callState.remoteStream.getTracks().length)
+                ? event.streams[0]
+                : callState.remoteStream;
+
         if (!stream) return;
 
         if (remoteVideo && callState.type === "video") {
-            remoteVideo.srcObject = stream;
+            remoteVideo.classList.remove("hidden");
+            if (remoteVideoRelay) remoteVideoRelay.classList.add("hidden");
+            if (remoteVideo.srcObject !== stream) {
+                remoteVideo.srcObject = stream;
+            }
+            remoteVideo.muted = false;
             remoteVideo.play().catch(() => {});
         }
         if (remoteAudio) {
-            remoteAudio.srcObject = stream;
+            if (remoteAudio.srcObject !== stream) {
+                remoteAudio.srcObject = stream;
+            }
             remoteAudio.muted = false;
             remoteAudio.volume = 1.0;
             remoteAudio.play().catch(() => {});
@@ -2234,6 +2483,8 @@ async function startContactCall(callType = "audio") {
 
     if (stream && localVideo && callType === "video") {
         localVideo.srcObject = stream;
+        localVideo.muted = true;
+        localVideo.play().catch(() => {});
     }
 
     // Guarantee global signaling WebSocket is open before sending the call offer
@@ -2395,6 +2646,8 @@ function enterCallLinkRoom(code, callType, displayName, isHost, linkLowData = tr
                 await handleRemoteIce(payload);
             } else if (payload.type === "call-audio") {
                 handleRemoteAudioChunk(payload);
+            } else if (payload.type === "call-video") {
+                handleRemoteVideoFrame(payload);
             } else if (payload.type === "call-end") {
                 endCall({ notifyPeer: false, logStatus: "completed" });
             }
@@ -2456,6 +2709,8 @@ async function acceptIncomingCall() {
 
     if (stream && localVideo && callState.type === "video") {
         localVideo.srcObject = stream;
+        localVideo.muted = true;
+        localVideo.play().catch(() => {});
     }
 
     const pc = createPeerConnection();
@@ -2549,6 +2804,49 @@ function toggleCameraCall() {
         });
     }
     renderCallOverlay();
+}
+
+async function flipCameraInCall() {
+    if (callState.type !== "video" || !callState.localStream || !navigator.mediaDevices) return;
+    const nextFacing = callState.facingMode === "user" ? "environment" : "user";
+    try {
+        const newVideoStream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+                facingMode: { ideal: nextFacing },
+                width: { ideal: lowDataMode ? 320 : 640 },
+                height: { ideal: lowDataMode ? 240 : 480 }
+            }
+        });
+        const newTrack = newVideoStream.getVideoTracks()[0];
+        if (!newTrack) return;
+
+        const oldTracks = callState.localStream.getVideoTracks();
+        oldTracks.forEach(t => {
+            t.stop();
+            callState.localStream.removeTrack(t);
+        });
+        callState.localStream.addTrack(newTrack);
+        callState.facingMode = nextFacing;
+        callState.cameraOff = false;
+
+        if (localVideo) {
+            localVideo.srcObject = callState.localStream;
+            localVideo.play().catch(() => {});
+        }
+
+        if (callState.peerConnection) {
+            const videoSender = callState.peerConnection
+                .getSenders()
+                .find(s => s.track && s.track.kind === "video");
+            if (videoSender) {
+                await videoSender.replaceTrack(newTrack);
+            }
+        }
+        renderCallOverlay();
+    } catch (err) {
+        console.warn("Could not switch camera:", err);
+    }
 }
 
 async function recordCallHistory(contact, callType, status, durationSeconds, bytesUsed) {
@@ -2676,6 +2974,7 @@ function endCall({ notifyPeer = true, logStatus = "completed" } = {}) {
     callState.mode = "contact";
     callState.linkCode = "";
     callState.contact = null;
+    callState.remoteStream = null;
     callState.localMediaPromise = null;
     callState.pendingIceCandidates = [];
     callState.incomingOffer = null;
@@ -2713,6 +3012,7 @@ if (acceptCallBtn) acceptCallBtn.addEventListener("click", acceptIncomingCall);
 if (declineCallBtn) declineCallBtn.addEventListener("click", declineIncomingCall);
 if (muteCallBtn) muteCallBtn.addEventListener("click", toggleMuteCall);
 if (cameraCallBtn) cameraCallBtn.addEventListener("click", toggleCameraCall);
+if (flipCameraBtn) flipCameraBtn.addEventListener("click", flipCameraInCall);
 
 if (callLowDataBtn) {
     callLowDataBtn.addEventListener("click", () => {
@@ -2864,7 +3164,8 @@ function buildMessageElement(msg, roomSlug) {
     if (!isOutgoing) {
         const avatar = document.createElement("div");
         avatar.className = "avatar small";
-        avatar.textContent = (msg.sender || "?").charAt(0).toUpperCase();
+        const peerContact = contacts.find(c => c.room_slug === roomSlug);
+        renderAvatarContent(avatar, msg.sender || "?", peerContact ? peerContact.avatar_url : null);
         wrapper.appendChild(avatar);
     }
 
@@ -2912,10 +3213,81 @@ function buildMessageElement(msg, roomSlug) {
         bubble.appendChild(quote);
     }
 
-    const textEl = document.createElement("p");
-    textEl.className = "message-text";
-    textEl.textContent = msg.content;
-    bubble.appendChild(textEl);
+    if (msg.msg_type === "voice" && msg.audio_data) {
+        const player = document.createElement("div");
+        player.className = "voice-note-player";
+
+        const audio = new Audio(msg.audio_data);
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = "voice-play-btn";
+        playBtn.setAttribute("aria-label", "Play voice note");
+        playBtn.innerHTML = '<i class="ri-play-fill"></i>';
+
+        const trackWrap = document.createElement("div");
+        trackWrap.className = "voice-note-track";
+
+        const progressBg = document.createElement("div");
+        progressBg.className = "voice-progress-bg";
+        const progressFill = document.createElement("div");
+        progressFill.className = "voice-progress-fill";
+        progressBg.appendChild(progressFill);
+
+        const subRow = document.createElement("div");
+        subRow.className = "voice-note-sub";
+        const durLabel = document.createElement("span");
+        const initDur = msg.audio_duration || 0;
+        durLabel.textContent = formatDuration(initDur);
+        const kbSize = Math.max(1, Math.round((msg.audio_data.length * 0.75) / 1024));
+        const sizeLabel = document.createElement("span");
+        sizeLabel.textContent = `${kbSize} KB`;
+        subRow.appendChild(durLabel);
+        subRow.appendChild(sizeLabel);
+
+        trackWrap.appendChild(progressBg);
+        trackWrap.appendChild(subRow);
+        player.appendChild(playBtn);
+        player.appendChild(trackWrap);
+
+        playBtn.addEventListener("click", () => {
+            if (audio.paused) {
+                audio.play().catch(() => {});
+            } else {
+                audio.pause();
+            }
+        });
+
+        audio.addEventListener("play", () => {
+            playBtn.innerHTML = '<i class="ri-pause-fill"></i>';
+        });
+        audio.addEventListener("pause", () => {
+            playBtn.innerHTML = '<i class="ri-play-fill"></i>';
+        });
+        audio.addEventListener("ended", () => {
+            playBtn.innerHTML = '<i class="ri-play-fill"></i>';
+            progressFill.style.width = "0%";
+            durLabel.textContent = formatDuration(initDur || Math.round(audio.duration || 0));
+        });
+        audio.addEventListener("timeupdate", () => {
+            const total = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (initDur || 1);
+            const pct = Math.min(100, (audio.currentTime / total) * 100);
+            progressFill.style.width = `${pct}%`;
+            durLabel.textContent = formatDuration(Math.floor(audio.currentTime));
+        });
+        progressBg.addEventListener("click", (e) => {
+            const rect = progressBg.getBoundingClientRect();
+            const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+            const total = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : initDur;
+            if (total > 0) audio.currentTime = ratio * total;
+        });
+
+        bubble.appendChild(player);
+    } else {
+        const textEl = document.createElement("p");
+        textEl.className = "message-text";
+        textEl.textContent = msg.content;
+        bubble.appendChild(textEl);
+    }
 
     const meta = document.createElement("div");
     meta.className = "message-meta";
@@ -3034,7 +3406,9 @@ async function sendMessageToServer(msg) {
             client_id: msg.client_id,
             reply_to_sender: msg.reply_to_sender || null,
             reply_to_content: msg.reply_to_content || null,
-            msg_type: msg.msg_type || "text"
+            msg_type: msg.msg_type || "text",
+            audio_data: msg.audio_data || null,
+            audio_duration: msg.audio_duration || null
         })
     });
     if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
@@ -3135,7 +3509,10 @@ function connectUserSignalWebSocket() {
                 if (payload.type === "pong") return;
 
                 if (payload.type === "contacts-updated") {
-                    fetchContactsFromServer().then(() => renderSidebar());
+                    fetchContactsFromServer().then(() => {
+                        renderWorkspaceState();
+                        renderSidebar();
+                    });
                 } else if (payload.type === "call-offer") {
                     handleIncomingOffer(payload);
                 } else if (payload.type === "call-ringing") {
@@ -3161,6 +3538,8 @@ function connectUserSignalWebSocket() {
                     handleRemoteIce(payload);
                 } else if (payload.type === "call-audio") {
                     handleRemoteAudioChunk(payload);
+                } else if (payload.type === "call-video") {
+                    handleRemoteVideoFrame(payload);
                 } else if (payload.type === "call-reject") {
                     endCall({ notifyPeer: false, logStatus: "declined" });
                 } else if (payload.type === "call-end") {
@@ -3233,6 +3612,8 @@ function connectRoomWebSocket(roomSlug) {
                     renderSidebar();
                 } else if (payload.type === "typing" && payload.username && payload.username !== currentUser) {
                     showTypingIndicator(payload.username);
+                } else if (payload.type === "recording" && payload.username && payload.username !== currentUser) {
+                    handleRemoteRecordingSignal(roomSlug, payload.username, Boolean(payload.active));
                 } else if (payload.type === "presence") {
                     roomOnlineUsers = Array.isArray(payload.users) ? payload.users : [];
                     updateActiveContactStatusLine();
@@ -3244,6 +3625,8 @@ function connectRoomWebSocket(roomSlug) {
                     handleRemoteIce(payload);
                 } else if (payload.type === "call-audio") {
                     handleRemoteAudioChunk(payload);
+                } else if (payload.type === "call-video") {
+                    handleRemoteVideoFrame(payload);
                 } else if (payload.type === "call-reject") {
                     endCall({ notifyPeer: false, logStatus: "declined" });
                 } else if (payload.type === "call-end") {
@@ -3285,12 +3668,232 @@ document.addEventListener("visibilitychange", () => {
 
 function showTypingIndicator(username) {
     if (!typingIndicatorEl || !typingTextEl) return;
+    if (recordingRooms[activeRoomSlug]) return; // Recording status takes priority
+    typingIndicatorEl.classList.remove("is-recording");
     typingTextEl.textContent = `${username} is typing...`;
     typingIndicatorEl.classList.remove("hidden");
 
     if (typingTimeout) clearTimeout(typingTimeout);
-    typingTimeout = setTimeout(() => typingIndicatorEl.classList.add("hidden"), 2200);
+    typingTimeout = setTimeout(() => {
+        if (!recordingRooms[activeRoomSlug]) {
+            typingIndicatorEl.classList.add("hidden");
+        }
+    }, 2200);
 }
+
+function handleRemoteRecordingSignal(roomSlug, username, isActive) {
+    if (isActive) {
+        recordingRooms[roomSlug] = username;
+    } else {
+        delete recordingRooms[roomSlug];
+    }
+
+    if (roomSlug === activeRoomSlug) {
+        if (activeRecordingMicBadge) {
+            activeRecordingMicBadge.classList.toggle("hidden", !isActive);
+        }
+        if (typingIndicatorEl && typingTextEl) {
+            if (isActive) {
+                typingIndicatorEl.classList.add("is-recording");
+                typingTextEl.innerHTML = `<i class="ri-mic-fill"></i> ${username.replace(/</g, "&lt;")} is recording audio...`;
+                typingIndicatorEl.classList.remove("hidden");
+            } else {
+                typingIndicatorEl.classList.remove("is-recording");
+                typingIndicatorEl.classList.add("hidden");
+            }
+        }
+    }
+
+    renderSidebar();
+
+    if (recordingClearTimeout) clearTimeout(recordingClearTimeout);
+    if (isActive) {
+        recordingClearTimeout = setTimeout(() => {
+            delete recordingRooms[roomSlug];
+            if (roomSlug === activeRoomSlug) {
+                if (activeRecordingMicBadge) activeRecordingMicBadge.classList.add("hidden");
+                if (typingIndicatorEl) {
+                    typingIndicatorEl.classList.remove("is-recording");
+                    typingIndicatorEl.classList.add("hidden");
+                }
+            }
+            renderSidebar();
+        }, 4500);
+    }
+}
+
+/* ========== 15B. LOW-DATA VOICE NOTE RECORDING (12 KBPS OPUS) ========== */
+
+function sendRecordingStateSignal(isActive) {
+    if (activeSocket && activeSocket.readyState === WebSocket.OPEN && currentUser) {
+        activeSocket.send(JSON.stringify({ type: "recording", username: currentUser, active: isActive }));
+    }
+}
+
+function pickLowDataAudioMimeType() {
+    if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+        return "";
+    }
+    const candidates = [
+        "audio/webm;codecs=opus",
+        "audio/ogg;codecs=opus",
+        "audio/webm",
+        "audio/mp4"
+    ];
+    for (const mime of candidates) {
+        if (MediaRecorder.isTypeSupported(mime)) return mime;
+    }
+    return "";
+}
+
+function cleanupVoiceRecorderUI() {
+    voiceRecorder.active = false;
+    if (voiceRecorder.timerInterval) {
+        clearInterval(voiceRecorder.timerInterval);
+        voiceRecorder.timerInterval = null;
+    }
+    if (voiceRecorder.pingInterval) {
+        clearInterval(voiceRecorder.pingInterval);
+        voiceRecorder.pingInterval = null;
+    }
+    if (voiceRecorder.stream) {
+        voiceRecorder.stream.getTracks().forEach(t => t.stop());
+        voiceRecorder.stream = null;
+    }
+    voiceRecorder.mediaRecorder = null;
+    sendRecordingStateSignal(false);
+    if (recordingBar) recordingBar.classList.add("hidden");
+    if (messageForm) messageForm.classList.remove("hidden");
+}
+
+async function startVoiceNoteRecording() {
+    if (voiceRecorder.active) return;
+    if (!currentUser || !authToken) {
+        openAuthModal("login");
+        return;
+    }
+    if (!activeRoomSlug) {
+        openAddContactModal();
+        return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+        window.alert("Voice note recording is not supported in this browser.");
+        return;
+    }
+
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            video: false
+        });
+
+        const mimeType = pickLowDataAudioMimeType();
+        const options = { audioBitsPerSecond: 12000 }; // Ultra-low-data 12 kbps (~90 KB/min!)
+        if (mimeType) options.mimeType = mimeType;
+
+        let recorder;
+        try {
+            recorder = new MediaRecorder(stream, options);
+        } catch (optErr) {
+            recorder = new MediaRecorder(stream);
+        }
+
+        voiceRecorder.active = true;
+        voiceRecorder.cancelled = false;
+        voiceRecorder.stream = stream;
+        voiceRecorder.mediaRecorder = recorder;
+        voiceRecorder.chunks = [];
+        voiceRecorder.seconds = 0;
+
+        if (recordingTimerEl) recordingTimerEl.textContent = "00:00";
+        if (messageForm) messageForm.classList.add("hidden");
+        if (recordingBar) recordingBar.classList.remove("hidden");
+
+        sendRecordingStateSignal(true);
+        voiceRecorder.pingInterval = setInterval(() => sendRecordingStateSignal(true), 2000);
+        voiceRecorder.timerInterval = setInterval(() => {
+            voiceRecorder.seconds++;
+            if (recordingTimerEl) recordingTimerEl.textContent = formatDuration(voiceRecorder.seconds);
+            if (voiceRecorder.seconds >= 120) {
+                finishVoiceNoteRecording(false);
+            }
+        }, 1000);
+
+        recorder.ondataavailable = (e) => {
+            if (e.data && e.data.size > 0) {
+                voiceRecorder.chunks.push(e.data);
+            }
+        };
+
+        recorder.onstop = () => {
+            const wasCancelled = voiceRecorder.cancelled;
+            const duration = Math.max(1, voiceRecorder.seconds);
+            const chunks = voiceRecorder.chunks.slice();
+            const chosenType = recorder.mimeType || mimeType || "audio/webm";
+            cleanupVoiceRecorderUI();
+
+            if (wasCancelled || chunks.length === 0) return;
+
+            const blob = new Blob(chunks, { type: chosenType });
+            const reader = new FileReader();
+            reader.onloadend = async () => {
+                const audioDataUrl = typeof reader.result === "string" ? reader.result : "";
+                if (!audioDataUrl || !audioDataUrl.startsWith("data:audio/")) return;
+
+                const outgoingMsg = {
+                    client_id: createClientId(),
+                    room_slug: activeRoomSlug,
+                    sender: currentUser,
+                    content: `Voice note (${formatDuration(duration)})`,
+                    reply_to_sender: replyingTo ? replyingTo.sender : null,
+                    reply_to_content: replyingTo ? replyingTo.content : null,
+                    msg_type: "voice",
+                    audio_data: audioDataUrl,
+                    audio_duration: duration,
+                    created_at: new Date().toISOString(),
+                    status: "pending"
+                };
+
+                clearReplyTarget();
+                mergeMessageIntoRoom(activeRoomSlug, outgoingMsg);
+
+                if (navigator.onLine) {
+                    try {
+                        const saved = await sendMessageToServer(outgoingMsg);
+                        mergeMessageIntoRoom(activeRoomSlug, { ...saved, status: "sent" });
+                        updateConnectionUI(true);
+                        return;
+                    } catch (err) {
+                        console.warn("Server unreachable; queuing voice note for sync.", err);
+                    }
+                }
+                pendingQueue.push(outgoingMsg);
+                saveStoredJson(STORAGE_KEYS.pendingQueue, pendingQueue);
+                updateConnectionUI(false);
+            };
+            reader.readAsDataURL(blob);
+        };
+
+        recorder.start(250);
+    } catch (err) {
+        window.alert("Microphone permission is needed to record voice notes.");
+        cleanupVoiceRecorderUI();
+    }
+}
+
+function finishVoiceNoteRecording(cancel = false) {
+    if (!voiceRecorder.active) return;
+    voiceRecorder.cancelled = cancel;
+    if (voiceRecorder.mediaRecorder && voiceRecorder.mediaRecorder.state !== "inactive") {
+        voiceRecorder.mediaRecorder.stop();
+    } else {
+        cleanupVoiceRecorderUI();
+    }
+}
+
+if (voiceNoteBtn) voiceNoteBtn.addEventListener("click", startVoiceNoteRecording);
+if (cancelRecordingBtn) cancelRecordingBtn.addEventListener("click", () => finishVoiceNoteRecording(true));
+if (sendRecordingBtn) sendRecordingBtn.addEventListener("click", () => finishVoiceNoteRecording(false));
 
 /* ========== 16. COMPOSER: SEND MESSAGE (ONLINE OR OFFLINE) ========== */
 
