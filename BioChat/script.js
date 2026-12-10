@@ -220,6 +220,8 @@ let callState = {
     contact: null,  // { name, phone, room_slug }
     peerConnection: null,
     localStream: null,
+    localMediaPromise: null,
+    pendingIceCandidates: [],
     incomingOffer: null,
     muted: false,
     cameraOff: false,
@@ -1518,12 +1520,13 @@ async function acquireLocalMedia(callType) {
         return null;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        callState.statusNote = "Microphone API unavailable in this browser";
         return null;
     }
 
+    // Keep audio constraints broadly compatible across Android Chrome & iOS Safari;
+    // bandwidth savings (16 kbps Opus + DTX + 40ms ptime) are enforced cleanly in SDP/RTP.
     const audioConstraints = {
-        channelCount: 1,
-        sampleRate: lowDataMode ? 16000 : 48000,
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true
@@ -1541,14 +1544,34 @@ async function acquireLocalMedia(callType) {
             video: videoConstraints
         });
     } catch (err) {
-        if (callType === "video") {
-            try {
-                return await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
-            } catch (audioErr) {
-                return null;
-            }
+        // Fallback to minimal { audio: true } so strict mobile hardware never drops the mic!
+        try {
+            return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        } catch (fallbackErr) {
+            callState.statusNote = "Microphone blocked — allow mic permission in browser settings";
+            return null;
         }
-        return null;
+    }
+}
+
+function primeRemoteAudioPlayback() {
+    // Unlock mobile browser audio autoplay during the user's tap gesture
+    if (remoteAudio) {
+        remoteAudio.muted = false;
+        remoteAudio.volume = 1.0;
+        remoteAudio.play().catch(() => {});
+    }
+}
+
+async function flushPendingIceCandidates(pc) {
+    if (!pc || !pc.remoteDescription || callState.pendingIceCandidates.length === 0) return;
+    const queued = callState.pendingIceCandidates.splice(0);
+    for (const candidate of queued) {
+        try {
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        } catch (err) {
+            console.warn("Failed adding queued ICE candidate:", err);
+        }
     }
 }
 
@@ -1812,13 +1835,20 @@ function createPeerConnection() {
     };
 
     pc.ontrack = (event) => {
-        const [stream] = event.streams;
+        const stream =
+            (event.streams && event.streams[0]) ||
+            (event.track ? new MediaStream([event.track]) : null);
         if (!stream) return;
+
         if (remoteVideo && callState.type === "video") {
             remoteVideo.srcObject = stream;
+            remoteVideo.play().catch(() => {});
         }
         if (remoteAudio) {
             remoteAudio.srcObject = stream;
+            remoteAudio.muted = false;
+            remoteAudio.volume = 1.0;
+            remoteAudio.play().catch(() => {});
         }
     };
 
@@ -1852,14 +1882,19 @@ async function startContactCall(callType = "audio") {
     callState.minimized = false;
     callState.isOutgoing = true;
     callState.statusNote = "";
+    callState.pendingIceCandidates = [];
     callState.seconds = 0;
 
+    primeRemoteAudioPlayback();
     renderCallOverlay();
     startRingingSound(false);
     startDataStatsMonitor();
 
     const stream = await acquireLocalMedia(callType);
     callState.localStream = stream;
+    if (!stream) {
+        renderCallOverlay();
+    }
 
     if (stream && localVideo && callType === "video") {
         localVideo.srcObject = stream;
@@ -1870,7 +1905,6 @@ async function startContactCall(callType = "audio") {
 
     if (pc && stream) {
         stream.getTracks().forEach(track => pc.addTrack(track, stream));
-        await applyBitrateCaps(pc, lowDataMode);
     }
 
     if (pc) {
@@ -1923,24 +1957,33 @@ function enterCallLinkRoom(code, callType, displayName, isHost, linkLowData = tr
     callState.minimized = false;
     callState.isOutgoing = isHost;
     callState.statusNote = isHost ? "" : "Connecting to free Wi-Fi call...";
+    callState.pendingIceCandidates = [];
     callState.seconds = 0;
 
+    primeRemoteAudioPlayback();
     renderCallOverlay();
     startDataStatsMonitor();
+
+    // Start mic capture immediately during the user click gesture BEFORE signaling
+    callState.localMediaPromise = acquireLocalMedia(callType).then((stream) => {
+        callState.localStream = stream;
+        if (stream && localVideo && callType === "video") {
+            localVideo.srcObject = stream;
+        }
+        if (!stream) {
+            renderCallOverlay();
+        }
+        return stream;
+    });
 
     const wsUrl = `${WS_BASE_URL}/ws/call-link/${encodeURIComponent(code)}?username=${encodeURIComponent(displayName)}`;
     const socket = new WebSocket(wsUrl);
     linkCallSocket = socket;
 
     socket.onopen = async () => {
-        const stream = await acquireLocalMedia(callType);
-        callState.localStream = stream;
-        if (stream && localVideo && callType === "video") {
-            localVideo.srcObject = stream;
-        }
-
+        await callState.localMediaPromise;
         if (!isHost) {
-            // Guest notifies host they arrived so host sends WebRTC offer
+            // Guest notifies host only AFTER mic stream is acquired
             sendCallSignal({ type: "call-ready", from: displayName });
         }
     };
@@ -1954,11 +1997,12 @@ function enterCallLinkRoom(code, callType, displayName, isHost, linkLowData = tr
                 callState.statusNote = `${callState.contact.name} joined — connecting...`;
                 renderCallOverlay();
 
+                // Ensure host mic is fully ready before adding tracks & creating offer
+                const stream = callState.localStream || (await callState.localMediaPromise);
                 const pc = createPeerConnection();
                 callState.peerConnection = pc;
-                if (pc && callState.localStream) {
-                    callState.localStream.getTracks().forEach(t => pc.addTrack(t, callState.localStream));
-                    await applyBitrateCaps(pc, lowDataMode);
+                if (pc && stream) {
+                    stream.getTracks().forEach(t => pc.addTrack(t, stream));
                 }
                 if (pc) {
                     const offer = await pc.createOffer({
@@ -1971,20 +2015,22 @@ function enterCallLinkRoom(code, callType, displayName, isHost, linkLowData = tr
                 }
             } else if (payload.type === "call-offer" && !isHost) {
                 callState.contact.name = payload.from || hostName || "Host";
+                const stream = callState.localStream || (await callState.localMediaPromise);
                 const pc = createPeerConnection();
                 callState.peerConnection = pc;
-                if (pc && callState.localStream) {
-                    callState.localStream.getTracks().forEach(t => pc.addTrack(t, callState.localStream));
-                    await applyBitrateCaps(pc, lowDataMode);
+                if (pc && stream) {
+                    stream.getTracks().forEach(t => pc.addTrack(t, stream));
                 }
                 if (pc && payload.sdp) {
                     await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+                    await flushPendingIceCandidates(pc);
                     const answer = await pc.createAnswer();
                     const optimizedAnswer = { type: answer.type, sdp: optimizeSdpForLowData(answer.sdp, lowDataMode) };
                     await pc.setLocalDescription(optimizedAnswer);
                     sendCallSignal({ type: "call-answer", sdp: optimizedAnswer });
+                    await applyBitrateCaps(pc, lowDataMode);
                     callState.status = "connected";
-                    callState.statusNote = "";
+                    if (stream) callState.statusNote = "";
                     startCallTimer();
                     renderCallOverlay();
                 }
@@ -2046,6 +2092,7 @@ async function handleIncomingOffer(payload) {
 async function acceptIncomingCall() {
     if (callState.status !== "incoming") return;
     stopRingingSound();
+    primeRemoteAudioPlayback();
 
     const stream = await acquireLocalMedia(callState.type);
     callState.localStream = stream;
@@ -2059,12 +2106,12 @@ async function acceptIncomingCall() {
 
     if (pc && stream) {
         stream.getTracks().forEach(track => pc.addTrack(track, stream));
-        await applyBitrateCaps(pc, lowDataMode);
     }
 
     if (pc && callState.incomingOffer) {
         try {
             await pc.setRemoteDescription(new RTCSessionDescription(callState.incomingOffer));
+            await flushPendingIceCandidates(pc);
             const answer = await pc.createAnswer();
             const optimizedAnswer = {
                 type: answer.type,
@@ -2072,6 +2119,7 @@ async function acceptIncomingCall() {
             };
             await pc.setLocalDescription(optimizedAnswer);
             sendCallSignal({ type: "call-answer", sdp: optimizedAnswer });
+            await applyBitrateCaps(pc, lowDataMode);
         } catch (err) {
             console.warn("WebRTC answer error:", err);
         }
@@ -2094,9 +2142,10 @@ async function handleRemoteAnswer(payload) {
     if (!callState.peerConnection || !payload.sdp) return;
     try {
         await callState.peerConnection.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+        await flushPendingIceCandidates(callState.peerConnection);
         stopRingingSound();
         callState.status = "connected";
-        callState.statusNote = "";
+        if (callState.localStream) callState.statusNote = "";
         if (!callState.timerInterval) startCallTimer();
         await applyBitrateCaps(callState.peerConnection, lowDataMode);
         renderCallOverlay();
@@ -2106,7 +2155,11 @@ async function handleRemoteAnswer(payload) {
 }
 
 async function handleRemoteIce(payload) {
-    if (!callState.peerConnection || !payload.candidate) return;
+    if (!payload.candidate) return;
+    if (!callState.peerConnection || !callState.peerConnection.remoteDescription) {
+        callState.pendingIceCandidates.push(payload.candidate);
+        return;
+    }
     try {
         await callState.peerConnection.addIceCandidate(new RTCIceCandidate(payload.candidate));
     } catch (err) {
@@ -2252,6 +2305,8 @@ function endCall({ notifyPeer = true, logStatus = "completed" } = {}) {
     callState.mode = "contact";
     callState.linkCode = "";
     callState.contact = null;
+    callState.localMediaPromise = null;
+    callState.pendingIceCandidates = [];
     callState.incomingOffer = null;
     callState.seconds = 0;
     callState.bytesUsed = 0;
