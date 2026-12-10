@@ -467,7 +467,7 @@ function showBrowserIncomingCallNotification(callerName, callType) {
         const label = callType === "video" ? "video" : "voice";
         const n = new Notification(`Incoming BioChat ${label} call`, {
             body: `${callerName} is calling you (Free Wi-Fi Call)`,
-            icon: "./icon.svg",
+            icon: "./icon-192.png",
             tag: "biochat-incoming-call",
             requireInteraction: true
         });
