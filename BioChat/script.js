@@ -44,7 +44,18 @@ const currentUserAvatarEl = document.getElementById("current-user-avatar");
 const currentUsernameEl = document.getElementById("current-username");
 const currentUserPhoneEl = document.getElementById("current-user-phone");
 const userNetworkStatusEl = document.getElementById("user-network-status");
+const accountSettingsBtn = document.getElementById("account-settings-btn");
 const logoutBtn = document.getElementById("logout-btn");
+
+const accountModal = document.getElementById("account-modal");
+const accountModalAvatar = document.getElementById("account-modal-avatar");
+const accountModalName = document.getElementById("account-modal-name");
+const accountModalPhone = document.getElementById("account-modal-phone");
+const deleteAccountErrorEl = document.getElementById("delete-account-error");
+const deleteAccountForm = document.getElementById("delete-account-form");
+const deleteAccountPasswordInput = document.getElementById("delete-account-password");
+const confirmDeleteAccountBtn = document.getElementById("confirm-delete-account-btn");
+const closeAccountModalBtn = document.getElementById("close-account-modal-btn");
 
 const callMiniBar = document.getElementById("call-mini-bar");
 const expandCallBtn = document.getElementById("expand-call-btn");
@@ -741,6 +752,90 @@ if (authForm) {
 }
 
 if (logoutBtn) logoutBtn.addEventListener("click", handleLogout);
+
+function openAccountModal() {
+    if (!authUser || !authToken || !accountModal) {
+        openAuthModal("login");
+        return;
+    }
+    if (accountModalAvatar) accountModalAvatar.textContent = (currentUser || "U").charAt(0).toUpperCase();
+    if (accountModalName) accountModalName.textContent = currentUser || "Your Account";
+    if (accountModalPhone) accountModalPhone.textContent = authUser.phone || "";
+    if (deleteAccountErrorEl) {
+        deleteAccountErrorEl.textContent = "";
+        deleteAccountErrorEl.classList.add("hidden");
+    }
+    if (deleteAccountPasswordInput) deleteAccountPasswordInput.value = "";
+    accountModal.classList.remove("hidden");
+}
+
+function closeAccountModal() {
+    if (accountModal) accountModal.classList.add("hidden");
+    if (deleteAccountPasswordInput) deleteAccountPasswordInput.value = "";
+}
+
+if (accountSettingsBtn) accountSettingsBtn.addEventListener("click", openAccountModal);
+if (closeAccountModalBtn) closeAccountModalBtn.addEventListener("click", closeAccountModal);
+if (accountModal) {
+    accountModal.addEventListener("click", (e) => {
+        if (e.target === accountModal) closeAccountModal();
+    });
+}
+
+if (deleteAccountForm) {
+    deleteAccountForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (deleteAccountErrorEl) {
+            deleteAccountErrorEl.textContent = "";
+            deleteAccountErrorEl.classList.add("hidden");
+        }
+
+        const password = deleteAccountPasswordInput ? deleteAccountPasswordInput.value : "";
+        if (password.length < 6) {
+            if (deleteAccountErrorEl) {
+                deleteAccountErrorEl.textContent = "Please enter your password to confirm deletion.";
+                deleteAccountErrorEl.classList.remove("hidden");
+            }
+            return;
+        }
+
+        if (confirmDeleteAccountBtn) {
+            confirmDeleteAccountBtn.disabled = true;
+            confirmDeleteAccountBtn.textContent = "Deleting account...";
+        }
+
+        try {
+            const response = await fetch(`${API_BASE_URL}/auth/account`, {
+                method: "DELETE",
+                headers: getAuthHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ password })
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                if (deleteAccountErrorEl) {
+                    deleteAccountErrorEl.textContent = data.detail || "Could not delete account.";
+                    deleteAccountErrorEl.classList.remove("hidden");
+                }
+                return;
+            }
+
+            closeAccountModal();
+            localStorage.clear();
+            clearAuthSession();
+            openAuthModal("register");
+        } catch (err) {
+            if (deleteAccountErrorEl) {
+                deleteAccountErrorEl.textContent = "Server unreachable. Make sure you are online.";
+                deleteAccountErrorEl.classList.remove("hidden");
+            }
+        } finally {
+            if (confirmDeleteAccountBtn) {
+                confirmDeleteAccountBtn.disabled = false;
+                confirmDeleteAccountBtn.innerHTML = '<i class="ri-delete-bin-line"></i> Permanently Delete Account';
+            }
+        }
+    });
+}
 
 /* ========== 6. NETWORK & OFFLINE QUEUE STATUS UI ========== */
 

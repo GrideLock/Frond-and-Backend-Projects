@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from sqlalchemy import text
 from sqlmodel import Field, Session, SQLModel, create_engine, or_, select
 
@@ -92,6 +92,10 @@ class RegisterRequest(SQLModel):
 
 class LoginRequest(SQLModel):
     phone: str
+    password: str
+
+
+class DeleteAccountRequest(SQLModel):
     password: str
 
 
@@ -616,6 +620,65 @@ def logout_user(
     return {"status": "logged_out"}
 
 
+def _purge_user_and_data(session: Session, user: User) -> None:
+    """Permanently delete a user's account and associated data (Play Store / App Store requirement)."""
+    user_id = user.id
+    user_phone = user.phone
+
+    for row in session.exec(select(UserSession).where(UserSession.user_id == user_id)).all():
+        session.delete(row)
+
+    for row in session.exec(select(PushSubscriptionRecord).where(PushSubscriptionRecord.user_id == user_id)).all():
+        session.delete(row)
+
+    for row in session.exec(select(CallLink).where(CallLink.creator_user_id == user_id)).all():
+        session.delete(row)
+
+    for row in session.exec(
+        select(Contact).where(
+            or_(Contact.owner_user_id == user_id, Contact.contact_user_id == user_id)
+        )
+    ).all():
+        session.delete(row)
+
+    for row in session.exec(
+        select(CallLog).where(
+            or_(CallLog.caller_phone == user_phone, CallLog.callee_phone == user_phone)
+        )
+    ).all():
+        session.delete(row)
+
+    session.delete(user)
+    session.commit()
+
+
+@app.delete("/auth/account")
+def delete_my_account(
+    payload: DeleteAccountRequest,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    if not verify_password(payload.password, current_user.password_hash):
+        raise HTTPException(status_code=401, detail="Incorrect password. Account was not deleted.")
+
+    _purge_user_and_data(session, current_user)
+    return {"status": "account_deleted"}
+
+
+@app.post("/auth/delete-account-web")
+def delete_account_from_web(
+    payload: LoginRequest,
+    session: Session = Depends(get_session),
+):
+    phone = normalize_phone(payload.phone)
+    user = session.exec(select(User).where(User.phone == phone)).first()
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid phone number or password.")
+
+    _purge_user_and_data(session, user)
+    return {"status": "account_deleted"}
+
+
 # ========== CONTACTS & CALL LOG ENDPOINTS ==========
 
 
@@ -922,7 +985,12 @@ def unsubscribe_push(
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "app": "BioChat API"}
+    return {
+        "status": "ok",
+        "app": "BioChat API",
+        "turn_configured": bool(get_env_value("TURN_URLS")),
+        "push_configured": bool(get_env_value("VAPID_PUBLIC_KEY") and get_env_value("VAPID_PRIVATE_KEY")),
+    }
 
 
 @app.get("/rooms", response_model=list[ChatRoom])
@@ -1206,3 +1274,173 @@ def serve_manifest():
 @app.get("/icon.svg")
 def serve_icon():
     return FileResponse(BASE_DIR / "icon.svg", media_type="image/svg+xml")
+
+
+@app.get("/icon-192.png")
+def serve_icon_192():
+    return FileResponse(BASE_DIR / "icon-192.png", media_type="image/png")
+
+
+@app.get("/icon-512.png")
+def serve_icon_512():
+    return FileResponse(BASE_DIR / "icon-512.png", media_type="image/png")
+
+
+# ========== PLAY STORE & APP STORE COMPLIANCE ENDPOINTS ==========
+
+
+@app.get("/.well-known/assetlinks.json")
+def serve_assetlinks():
+    """Android Digital Asset Links for Google Play Trusted Web Activity (TWA)."""
+    package_name = get_env_value("ANDROID_PACKAGE_NAME")
+    fingerprints_raw = get_env_value("ANDROID_SHA256_FINGERPRINT")
+    if not package_name or not fingerprints_raw:
+        return JSONResponse(content=[])
+
+    fingerprints = [fp.strip() for fp in fingerprints_raw.split(",") if fp.strip()]
+    return JSONResponse(
+        content=[
+            {
+                "relation": ["delegate_permission/common.handle_all_urls"],
+                "target": {
+                    "namespace": "android_app",
+                    "package_name": package_name,
+                    "sha256_cert_fingerprints": fingerprints,
+                },
+            }
+        ]
+    )
+
+
+PRIVACY_POLICY_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BioChat Privacy Policy</title>
+<style>
+  body { font-family: Inter, system-ui, -apple-system, sans-serif; background: #F8FAFC; color: #0F172A; margin: 0; padding: 32px 18px; line-height: 1.65; }
+  main { max-width: 740px; margin: 0 auto; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 18px; padding: 32px; box-shadow: 0 10px 28px rgba(15,23,42,.06); }
+  h1 { margin-top: 0; color: #1D4ED8; font-size: 1.8rem; }
+  h2 { margin-top: 26px; font-size: 1.15rem; color: #0F172A; }
+  p, li { color: #334155; font-size: 0.96rem; }
+  a { color: #2563EB; text-decoration: none; font-weight: 600; }
+  a:hover { text-decoration: underline; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: #EFF6FF; color: #1D4ED8; font-size: 0.8rem; font-weight: 600; margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <span class="badge">BioChat Legal</span>
+  <h1>BioChat Privacy Policy</h1>
+  <p><strong>Effective Date:</strong> December 2026</p>
+  <p>BioChat provides free, low-data Wi-Fi and internet messaging and voice/video calling. We collect only the minimum information required to operate the service.</p>
+
+  <h2>1. Information We Collect</h2>
+  <ul>
+    <li><strong>Account Information:</strong> Your phone number, chosen display name, and a securely hashed password (never stored in plain text).</li>
+    <li><strong>Contacts &amp; Messages:</strong> Contact names and phone numbers you add, chat messages you send, and recent call history (duration, time, call type).</li>
+    <li><strong>Notifications (Optional):</strong> Browser push subscription endpoints if you opt in to incoming-call notifications.</li>
+  </ul>
+
+  <h2>2. Microphone, Camera &amp; Call Privacy</h2>
+  <p>BioChat requests access to your <strong>microphone</strong> (for voice calls) and <strong>camera</strong> (only when you start or accept a video call). Audio and video streams are transmitted directly over WebRTC encrypted in transit with DTLS-SRTP. BioChat does <strong>not</strong> record or store call audio or video.</p>
+
+  <h2>3. How We Use &amp; Share Data</h2>
+  <ul>
+    <li>We use your data strictly to deliver messages, connect calls, and sync your account across sessions.</li>
+    <li>We <strong>never sell</strong> your phone number, contacts, or personal information to advertisers or third parties.</li>
+  </ul>
+
+  <h2>4. Deleting Your Account &amp; Data</h2>
+  <p>You can permanently delete your BioChat account and associated data (profile, sessions, contacts, call links, call logs, and push subscriptions) at any time:</p>
+  <ul>
+    <li><strong>In the app:</strong> Tap your profile in the bottom-left sidebar and choose <em>Delete Account</em>.</li>
+    <li><strong>On the web:</strong> Visit our <a href="/delete-account">Delete Account page</a>.</li>
+  </ul>
+
+  <p style="margin-top: 28px;"><a href="/">&larr; Back to BioChat</a></p>
+</main>
+</body>
+</html>"""
+
+
+DELETE_ACCOUNT_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Delete BioChat Account</title>
+<style>
+  body { font-family: Inter, system-ui, -apple-system, sans-serif; background: #F8FAFC; color: #0F172A; margin: 0; padding: 32px 18px; display: grid; place-items: center; min-height: 100vh; box-sizing: border-box; }
+  main { width: 100%; max-width: 440px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 18px; padding: 28px; box-shadow: 0 10px 28px rgba(15,23,42,.08); }
+  h1 { margin: 0 0 8px; font-size: 1.45rem; color: #DC2626; }
+  p { color: #475569; font-size: 0.92rem; line-height: 1.5; }
+  form { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; }
+  input { padding: 12px 14px; border-radius: 10px; border: 1px solid #CBD5E1; font-size: 0.95rem; }
+  button { padding: 12px; border: none; border-radius: 10px; background: #EF4444; color: #FFFFFF; font-size: 0.95rem; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
+  .msg { margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 0.88rem; display: none; }
+  .msg.err { display: block; background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; }
+  .msg.ok { display: block; background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
+  a { display: inline-block; margin-top: 16px; color: #2563EB; text-decoration: none; font-size: 0.9rem; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Delete BioChat Account</h1>
+  <p>Enter your registered phone number and password to permanently delete your BioChat account, saved contacts, sessions, call logs, and push subscriptions. This action cannot be undone.</p>
+  <form id="del-form">
+    <input type="tel" id="phone" placeholder="Phone number (e.g. +234 801 234 5678)" required>
+    <input type="password" id="password" placeholder="Your password" minlength="6" required>
+    <button type="submit" id="del-btn">Permanently Delete Account</button>
+  </form>
+  <div id="status" class="msg"></div>
+  <a href="/">&larr; Back to BioChat</a>
+</main>
+<script>
+document.getElementById("del-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("del-btn");
+  const status = document.getElementById("status");
+  status.className = "msg";
+  btn.disabled = true;
+  try {
+    const res = await fetch("/auth/delete-account-web", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        phone: document.getElementById("phone").value.trim(),
+        password: document.getElementById("password").value
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      status.textContent = data.detail || "Could not delete account.";
+      status.className = "msg err";
+    } else {
+      localStorage.clear();
+      status.textContent = "Your BioChat account and data have been permanently deleted.";
+      status.className = "msg ok";
+      document.getElementById("del-form").reset();
+    }
+  } catch (err) {
+    status.textContent = "Network error. Please try again.";
+    status.className = "msg err";
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>"""
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def serve_privacy_policy():
+    return HTMLResponse(content=PRIVACY_POLICY_HTML)
+
+
+@app.get("/delete-account", response_class=HTMLResponse)
+def serve_delete_account_page():
+    return HTMLResponse(content=DELETE_ACCOUNT_HTML)

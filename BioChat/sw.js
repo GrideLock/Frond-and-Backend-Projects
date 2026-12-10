@@ -1,10 +1,12 @@
-const CACHE_NAME = "biochat-shell-v5";
+const CACHE_NAME = "biochat-shell-v6";
 const APP_SHELL_FILES = [
     "./",
     "./index.html",
     "./style.css",
     "./script.js",
     "./manifest.json",
+    "./icon-192.png",
+    "./icon-512.png",
     "./icon.svg"
 ];
 
@@ -43,6 +45,7 @@ self.addEventListener("fetch", (event) => {
         url.pathname.startsWith("/rtc-config") ||
         url.pathname.startsWith("/push") ||
         url.pathname.startsWith("/auth") ||
+        url.pathname.startsWith("/.well-known") ||
         url.pathname.startsWith("/ws") ||
         url.pathname.startsWith("/health")
     ) {

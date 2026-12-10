@@ -1585,6 +1585,68 @@ body {
     outline: none;
 }
 
+/* Account Settings & Store Compliance UI */
+.user-profile-btn {
+    border: none;
+    background: transparent;
+    padding: 4px 6px;
+    margin: -4px -6px;
+    border-radius: 10px;
+    text-align: left;
+    cursor: pointer;
+    flex: 1;
+    transition: background 0.18s ease;
+}
+
+.user-profile-btn:hover {
+    background: var(--bg-subtle);
+}
+
+.auth-legal-links {
+    margin-top: 10px;
+    font-size: 0.78rem;
+}
+
+.auth-legal-links a {
+    color: var(--text-secondary);
+    text-decoration: none;
+}
+
+.auth-legal-links a:hover {
+    color: var(--blue-primary);
+    text-decoration: underline;
+}
+
+.account-links-box {
+    margin-bottom: 16px;
+}
+
+.account-links-box a {
+    text-decoration: none;
+}
+
+.danger-zone {
+    padding: 14px;
+    border-radius: 14px;
+    border: 1px solid rgba(239, 68, 68, 0.25);
+    background: rgba(239, 68, 68, 0.05);
+    text-align: left;
+}
+
+.danger-zone h3 {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--status-danger);
+    margin-bottom: 4px;
+}
+
+.danger-zone p {
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    line-height: 1.45;
+    margin-bottom: 10px;
+}
+
 /* Message Hover Actions, Quoted Replies & System Call Bubbles */
 .message-bubble {
     position: relative;

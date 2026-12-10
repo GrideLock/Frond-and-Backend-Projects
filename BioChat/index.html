@@ -8,7 +8,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <title>BioChat — Free Wi-Fi Calls &amp; Chat</title>
     <link rel="manifest" href="manifest.json">
-    <link rel="icon" type="image/svg+xml" href="icon.svg">
+    <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+    <link rel="apple-touch-icon" href="icon-192.png">
     <link rel="stylesheet" href="style.css">
     <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
 </head>
@@ -99,7 +100,7 @@
 
         <!-- Logged-In User Footer -->
         <footer class="sidebar-footer">
-            <div class="user-profile">
+            <button type="button" id="account-settings-btn" class="user-profile user-profile-btn" title="Account & Privacy Settings" aria-label="Account and privacy settings">
                 <div class="avatar small" id="current-user-avatar">U</div>
                 <div class="user-meta">
                     <span id="current-username" class="user-name">Guest</span>
@@ -108,7 +109,7 @@
                         <i class="ri-checkbox-blank-circle-fill"></i> Online
                     </span>
                 </div>
-            </div>
+            </button>
             <button type="button" id="logout-btn" class="icon-btn" title="Log Out" aria-label="Log out">
                 <i class="ri-logout-box-r-line"></i>
             </button>
@@ -533,6 +534,49 @@
             <span id="auth-switch-label">New to BioChat?</span>
             <button type="button" id="auth-switch-btn" class="link-btn">Create an account</button>
         </p>
+        <p class="auth-legal-links">
+            <a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>
+        </p>
+    </div>
+</div>
+
+<!-- 9. Account & Privacy Settings Modal (Store-Required Delete Account + Privacy) -->
+<div id="account-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="account-modal-name">
+    <div class="modal-card">
+        <div class="modal-brand">
+            <div class="avatar info-avatar" id="account-modal-avatar">U</div>
+            <h2 id="account-modal-name">Your Account</h2>
+        </div>
+        <p id="account-modal-phone" class="modal-subtitle"></p>
+
+        <div class="account-links-box">
+            <a href="/privacy" target="_blank" rel="noopener" class="secondary-btn">
+                <i class="ri-shield-check-line"></i> Privacy Policy
+            </a>
+        </div>
+
+        <div class="danger-zone">
+            <h3>Delete Account &amp; Data</h3>
+            <p>Permanently delete your account, contacts, sessions, and call history. Enter your password to confirm.</p>
+            <div id="delete-account-error" class="auth-error hidden" role="alert"></div>
+            <form id="delete-account-form" class="modal-form">
+                <div class="input-with-icon">
+                    <i class="ri-lock-password-line"></i>
+                    <input
+                        type="password"
+                        id="delete-account-password"
+                        placeholder="Confirm your password"
+                        minlength="6"
+                        required
+                    >
+                </div>
+                <button type="submit" id="confirm-delete-account-btn" class="danger-outline-btn">
+                    <i class="ri-delete-bin-line"></i> Permanently Delete Account
+                </button>
+            </form>
+        </div>
+
+        <button type="button" id="close-account-modal-btn" class="secondary-btn" style="margin-top: 12px;">Close</button>
     </div>
 </div>
 

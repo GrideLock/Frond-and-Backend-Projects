@@ -25,3 +25,7 @@ services:
         sync: false
       - key: VAPID_SUBJECT
         sync: false
+      - key: ANDROID_PACKAGE_NAME
+        sync: false
+      - key: ANDROID_SHA256_FINGERPRINT
+        sync: false
