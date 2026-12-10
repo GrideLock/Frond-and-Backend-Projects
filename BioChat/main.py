@@ -1165,7 +1165,7 @@ def unsubscribe_push(
 # ========== HEALTH & ROOM ENDPOINTS ==========
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
     return {
         "status": "ok",
@@ -1468,7 +1468,7 @@ async def websocket_endpoint(websocket: WebSocket, room_slug: str, username: str
 # ========== SERVE FRONTEND, PWA MANIFEST & SERVICE WORKER ON SAME ORIGIN ==========
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 @app.get("/index.html")
 def serve_index():
     return FileResponse(BASE_DIR / "index.html")
