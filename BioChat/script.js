@@ -258,6 +258,8 @@ let recordingClearTimeout = null;
 let recordingRooms = {}; // { roomSlug: username }
 let lastTypingSentAt = 0;
 let serverOnline = false;
+let serverWaking = false;
+let wakeRetryTimer = null;
 let replyingTo = null;
 let pendingProfileAvatarData = undefined; // undefined = unchanged, null = cleared, string = new dataURL
 
@@ -826,10 +828,14 @@ if (authForm) {
                 ? { phone, display_name: displayName, password }
                 : { phone, password };
 
-            const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+            const response = await fetchWithWakeRetry(`${API_BASE_URL}${endpoint}`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(body)
+            }, 4, () => {
+                if (authSubmitBtn) {
+                    authSubmitBtn.textContent = "Waking server, please wait...";
+                }
             });
 
             const data = await response.json().catch(() => ({}));
@@ -842,7 +848,7 @@ if (authForm) {
             closeAuthModal();
             await bootstrapAuthenticatedApp();
         } catch (err) {
-            showAuthError("Could not reach the BioChat server. Make sure FastAPI is running and you are online.");
+            showAuthError("BioChat server is still waking up. Please wait 10 seconds and tap again.");
         } finally {
             if (authSubmitBtn) {
                 authSubmitBtn.disabled = false;
@@ -1028,7 +1034,77 @@ if (deleteAccountForm) {
     });
 }
 
-/* ========== 6. NETWORK & OFFLINE QUEUE STATUS UI ========== */
+/* ========== 6. NETWORK, SERVER WAKE-UP & OFFLINE QUEUE UI ========== */
+
+async function fetchWithWakeRetry(url, options = {}, maxRetries = 3, onWaking = null) {
+    let lastError = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+            const response = await fetch(url, options);
+            if ([502, 503, 504].includes(response.status) && attempt < maxRetries) {
+                serverWaking = true;
+                updateConnectionUI(false);
+                if (typeof onWaking === "function") onWaking();
+                await new Promise(r => setTimeout(r, 4000));
+                continue;
+            }
+            serverWaking = false;
+            return response;
+        } catch (err) {
+            lastError = err;
+            if (!navigator.onLine || attempt >= maxRetries) {
+                throw err;
+            }
+            serverWaking = true;
+            updateConnectionUI(false);
+            if (typeof onWaking === "function") onWaking();
+            await new Promise(r => setTimeout(r, 4000));
+        }
+    }
+    throw lastError || new Error("Server unreachable");
+}
+
+function scheduleServerWakePoll() {
+    if (wakeRetryTimer || !navigator.onLine) return;
+    serverWaking = true;
+    updateConnectionUI(false);
+
+    let attempts = 0;
+    wakeRetryTimer = setInterval(async () => {
+        attempts++;
+        if (!navigator.onLine) {
+            clearInterval(wakeRetryTimer);
+            wakeRetryTimer = null;
+            serverWaking = false;
+            updateConnectionUI(false);
+            return;
+        }
+        try {
+            const res = await fetch(`${API_BASE_URL}/health`, { cache: "no-store" });
+            if (res.ok) {
+                clearInterval(wakeRetryTimer);
+                wakeRetryTimer = null;
+                serverWaking = false;
+                updateConnectionUI(true, "Connected to BioChat server!");
+                setTimeout(() => updateConnectionUI(true), 2200);
+                if (authToken && currentUser) {
+                    await bootstrapAuthenticatedApp();
+                } else {
+                    await loadRtcConfigFromServer();
+                }
+                return;
+            }
+        } catch (err) {
+            // Still waking up
+        }
+        if (attempts >= 18) {
+            clearInterval(wakeRetryTimer);
+            wakeRetryTimer = null;
+            serverWaking = false;
+            updateConnectionUI(false);
+        }
+    }, 3500);
+}
 
 function updatePendingBadge() {
     const count = pendingQueue.length;
@@ -1053,13 +1129,18 @@ function updateActiveContactStatusLine() {
         activeRoomStatusEl.textContent = `${contact.phone} · Connected`;
     } else if (!browserOnline) {
         activeRoomStatusEl.textContent = `${contact.phone} · Offline (messages queued)`;
+    } else if (serverWaking) {
+        activeRoomStatusEl.textContent = `${contact.phone} · Connecting to server...`;
     } else {
-        activeRoomStatusEl.textContent = `${contact.phone} · Offline cache`;
+        activeRoomStatusEl.textContent = `${contact.phone} · Reconnecting...`;
     }
 }
 
 function updateConnectionUI(isConnected, customBanner = "") {
     serverOnline = isConnected;
+    if (isConnected) {
+        serverWaking = false;
+    }
     const browserOnline = navigator.onLine;
     const fullyOnline = browserOnline && isConnected;
 
@@ -1068,7 +1149,9 @@ function updateConnectionUI(isConnected, customBanner = "") {
         userNetworkStatusEl.classList.toggle("offline", !fullyOnline);
         userNetworkStatusEl.innerHTML = fullyOnline
             ? '<i class="ri-checkbox-blank-circle-fill"></i> Online'
-            : '<i class="ri-checkbox-blank-circle-fill"></i> Offline Mode';
+            : (serverWaking
+                ? '<i class="ri-checkbox-blank-circle-fill"></i> Connecting...'
+                : '<i class="ri-checkbox-blank-circle-fill"></i> Offline Mode');
     }
 
     updateActiveContactStatusLine();
@@ -1081,9 +1164,12 @@ function updateConnectionUI(isConnected, customBanner = "") {
         } else if (!browserOnline) {
             connectionBanner.classList.remove("hidden", "online-sync");
             connectionText.textContent = "You are offline. Messages will be queued and sent when you reconnect.";
+        } else if (!isConnected && serverWaking) {
+            connectionBanner.classList.remove("hidden", "online-sync");
+            connectionText.textContent = "Connecting to BioChat server (waking up — please wait a few seconds)...";
         } else if (!isConnected) {
             connectionBanner.classList.remove("hidden", "online-sync");
-            connectionText.textContent = "Server offline. Messages are saved locally and will sync automatically.";
+            connectionText.textContent = "Reconnecting to BioChat server. Messages are saved locally and will sync automatically.";
         } else {
             connectionBanner.classList.add("hidden");
             connectionBanner.classList.remove("online-sync");
@@ -3341,15 +3427,15 @@ function mergeMessageIntoRoom(roomSlug, incomingMsg) {
 async function fetchContactsFromServer() {
     if (!navigator.onLine || !authToken) return;
     try {
-        const response = await fetch(`${API_BASE_URL}/contacts`, {
+        const response = await fetchWithWakeRetry(`${API_BASE_URL}/contacts`, {
             headers: getAuthHeaders()
-        });
+        }, 2);
         if (!response.ok) return;
         contacts = await response.json();
         saveContactsCache();
         updateConnectionUI(true);
     } catch (err) {
-        updateConnectionUI(false);
+        scheduleServerWakePoll();
     }
 }
 
@@ -3375,9 +3461,9 @@ async function fetchRoomMessages(roomSlug) {
     }
 
     try {
-        const response = await fetch(`${API_BASE_URL}/rooms/${encodeURIComponent(roomSlug)}/messages`, {
+        const response = await fetchWithWakeRetry(`${API_BASE_URL}/rooms/${encodeURIComponent(roomSlug)}/messages`, {
             headers: getAuthHeaders()
-        });
+        }, 2);
         if (!response.ok) throw new Error(`HTTP error: ${response.status}`);
         const serverMessages = await response.json();
 
@@ -3392,7 +3478,7 @@ async function fetchRoomMessages(roomSlug) {
         if (roomSlug === activeRoomSlug) renderMessages(roomSlug);
         renderSidebar();
     } catch (error) {
-        updateConnectionUI(false);
+        scheduleServerWakePoll();
     }
 }
 
@@ -3637,14 +3723,20 @@ function connectRoomWebSocket(roomSlug) {
             }
         };
 
-        socket.onerror = () => updateConnectionUI(false);
+        socket.onerror = () => {
+            if (!userSignalSocket || userSignalSocket.readyState !== WebSocket.OPEN) {
+                scheduleServerWakePoll();
+            }
+        };
 
         socket.onclose = () => {
             if (roomPingInterval) {
                 clearInterval(roomPingInterval);
                 roomPingInterval = null;
             }
-            updateConnectionUI(false);
+            if (!userSignalSocket || userSignalSocket.readyState !== WebSocket.OPEN) {
+                updateConnectionUI(false);
+            }
             if (navigator.onLine && activeRoomSlug === roomSlug) {
                 reconnectTimer = setTimeout(() => connectRoomWebSocket(activeRoomSlug), 3500);
             }

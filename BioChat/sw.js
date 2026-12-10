@@ -1,4 +1,4 @@
-const CACHE_NAME = "biochat-shell-v10";
+const CACHE_NAME = "biochat-shell-v11";
 const APP_SHELL_FILES = [
     "./",
     "./index.html",
@@ -52,11 +52,14 @@ self.addEventListener("fetch", (event) => {
         return;
     }
 
-    // Network-first for app shell files, falling back to cache when offline
+    // Network-first for app shell files, falling back to cache when offline or Render is waking up (502/503)
     if (url.origin === self.location.origin) {
         event.respondWith(
             fetch(request)
                 .then((networkResponse) => {
+                    if (!networkResponse || !networkResponse.ok) {
+                        throw new Error(`HTTP ${networkResponse ? networkResponse.status : 0}`);
+                    }
                     const copy = networkResponse.clone();
                     caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
                     return networkResponse;
