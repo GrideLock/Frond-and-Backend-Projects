@@ -1674,3 +1674,10 @@ def serve_privacy_policy():
 @app.get("/delete-account", response_class=HTMLResponse)
 def serve_delete_account_page():
     return HTMLResponse(content=DELETE_ACCOUNT_HTML)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run(app, host="0.0.0.0", port=port)
