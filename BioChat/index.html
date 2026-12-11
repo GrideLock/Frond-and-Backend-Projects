@@ -10,7 +10,7 @@
     <link rel="manifest" href="manifest.json">
     <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
     <link rel="apple-touch-icon" href="icon-192.png">
-    <link rel="stylesheet" href="style.css?v=12">
+    <link rel="stylesheet" href="style.css?v=13">
     <link href="https://cdn.jsdelivr.net/npm/remixicon@4.5.0/fonts/remixicon.css" rel="stylesheet">
 </head>
 <body>
@@ -56,7 +56,7 @@
                 <i class="ri-leaf-fill"></i>
                 <div>
                     <span class="low-data-title">Low-Data Calls</span>
-                    <span id="low-data-desc" class="low-data-desc">~7 MB/hr · 16 kbps Opus + DTX</span>
+                    <span id="low-data-desc" class="low-data-desc">~10 MB/hr · 24 kbps Opus + DTX</span>
                 </div>
             </div>
             <label class="toggle-switch" aria-label="Toggle low-data calling mode">
@@ -158,16 +158,18 @@
                     <button type="button" id="mobile-back-btn" class="icon-btn mobile-only" aria-label="Back to contacts">
                         <i class="ri-arrow-left-line"></i>
                     </button>
-                    <div class="avatar-wrap">
-                        <div class="avatar" id="active-room-avatar">C</div>
-                        <span id="active-recording-mic-badge" class="recording-mic-badge hidden" title="Recording audio">
-                            <i class="ri-mic-fill"></i>
-                        </span>
-                    </div>
-                    <div class="active-chat-meta">
-                        <h2 id="active-room-name">Contact</h2>
-                        <p id="active-room-status" class="room-status">Offline cache</p>
-                    </div>
+                    <button type="button" id="active-contact-profile-btn" class="header-profile-btn" title="View contact info" aria-label="View contact info">
+                        <div class="avatar-wrap">
+                            <div class="avatar" id="active-room-avatar">C</div>
+                            <span id="active-recording-mic-badge" class="recording-mic-badge hidden" title="Recording audio">
+                                <i class="ri-mic-fill"></i>
+                            </span>
+                        </div>
+                        <div class="active-chat-meta">
+                            <h2 id="active-room-name">Contact</h2>
+                            <p id="active-room-status" class="room-status">Connected</p>
+                        </div>
+                    </button>
                 </div>
 
                 <div class="chat-header-actions">
@@ -636,6 +638,6 @@
     </div>
 </div>
 
-<script src="script.js?v=12" defer></script>
+<script src="script.js?v=13" defer></script>
 </body>
 </html>

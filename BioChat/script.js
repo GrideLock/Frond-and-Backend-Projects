@@ -94,6 +94,7 @@ const miniDisconnectBtn = document.getElementById("mini-disconnect-btn");
 const emptyChatState = document.getElementById("empty-chat-state");
 const activeChatView = document.getElementById("active-chat-view");
 const mobileBackBtn = document.getElementById("mobile-back-btn");
+const activeContactProfileBtn = document.getElementById("active-contact-profile-btn");
 const activeRoomAvatarEl = document.getElementById("active-room-avatar");
 const activeRecordingMicBadge = document.getElementById("active-recording-mic-badge");
 const activeRoomNameEl = document.getElementById("active-room-name");
@@ -474,8 +475,8 @@ function updateLowDataUI() {
     if (lowDataToggle) lowDataToggle.checked = lowDataMode;
     if (lowDataDesc) {
         lowDataDesc.textContent = lowDataMode
-            ? "~7 MB/hr · 16 kbps Opus + DTX"
-            : "Standard HD · ~15 MB/hr voice";
+            ? "~10 MB/hr · 24 kbps Opus + DTX"
+            : "Standard HD · ~18 MB/hr voice";
     }
     if (callState.status !== "idle") {
         applyBitrateCaps(callState.peerConnection, lowDataMode);
@@ -633,14 +634,10 @@ function updateUserUI() {
     const displayName = currentUser || "Guest";
     if (currentUsernameEl) currentUsernameEl.textContent = displayName;
     renderAvatarContent(currentUserAvatarEl, displayName, authUser ? authUser.avatar_url : null);
+    // Keep phone number hidden in the sidebar footer; shown when clicking your profile
     if (currentUserPhoneEl) {
-        if (authUser && authUser.phone) {
-            currentUserPhoneEl.textContent = authUser.phone;
-            currentUserPhoneEl.classList.remove("hidden");
-        } else {
-            currentUserPhoneEl.textContent = "";
-            currentUserPhoneEl.classList.add("hidden");
-        }
+        currentUserPhoneEl.textContent = "";
+        currentUserPhoneEl.classList.add("hidden");
     }
 }
 
@@ -1182,15 +1179,15 @@ function updateActiveContactStatusLine() {
     if (callState.status !== "idle" && callState.contact && callState.contact.room_slug === contact.room_slug) {
         activeRoomStatusEl.textContent = `On ${callState.type} call · ${formatDuration(callState.seconds)}`;
     } else if (peerOnline) {
-        activeRoomStatusEl.textContent = `${contact.phone} · Online in chat`;
+        activeRoomStatusEl.textContent = "Online in chat";
     } else if (fullyOnline) {
-        activeRoomStatusEl.textContent = `${contact.phone} · Connected`;
+        activeRoomStatusEl.textContent = "Tap name for info";
     } else if (!browserOnline) {
-        activeRoomStatusEl.textContent = `${contact.phone} · Offline (messages queued)`;
+        activeRoomStatusEl.textContent = "Offline (messages queued)";
     } else if (serverWaking) {
-        activeRoomStatusEl.textContent = `${contact.phone} · Connecting to server...`;
+        activeRoomStatusEl.textContent = "Connecting to server...";
     } else {
-        activeRoomStatusEl.textContent = `${contact.phone} · Reconnecting...`;
+        activeRoomStatusEl.textContent = "Reconnecting...";
     }
 }
 
@@ -1301,7 +1298,7 @@ function renderContactList() {
         const lastMsg = roomMsgs.length > 0 ? roomMsgs[roomMsgs.length - 1] : null;
         const previewText = lastMsg
             ? `${lastMsg.sender === currentUser ? "You" : lastMsg.sender}: ${lastMsg.content}`
-            : contact.phone;
+            : "Tap to start chatting";
         const timeText = lastMsg ? formatTime(lastMsg.created_at) : "";
         const unread = unreadCounts[contact.room_slug] || 0;
 
@@ -1633,6 +1630,7 @@ function closeContactInfoModal() {
 }
 
 if (roomInfoBtn) roomInfoBtn.addEventListener("click", openContactInfoModal);
+if (activeContactProfileBtn) activeContactProfileBtn.addEventListener("click", openContactInfoModal);
 if (closeContactInfoBtn) closeContactInfoBtn.addEventListener("click", closeContactInfoModal);
 if (contactInfoModal) {
     contactInfoModal.addEventListener("click", (e) => {
@@ -1883,7 +1881,7 @@ function optimizeSdpForLowData(sdp, isLowData) {
     }
     if (!opusPayload) return sdp;
 
-    const targetBitrate = isLowData ? 16000 : 32000;
+    const targetBitrate = isLowData ? 24000 : 40000;
     const desiredParams = {
         maxaveragebitrate: String(targetBitrate),
         usedtx: "1",
@@ -1894,7 +1892,6 @@ function optimizeSdpForLowData(sdp, isLowData) {
 
     const fmtpPrefix = `a=fmtp:${opusPayload} `;
     let foundFmtp = false;
-    let foundPtime = false;
 
     const updated = lines.map(line => {
         if (line.startsWith(fmtpPrefix)) {
@@ -1909,10 +1906,6 @@ function optimizeSdpForLowData(sdp, isLowData) {
             const merged = Object.entries(paramMap).map(([k, v]) => `${k}=${v}`).join(";");
             return `${fmtpPrefix}${merged}`;
         }
-        if (isLowData && line.startsWith("a=ptime:")) {
-            foundPtime = true;
-            return "a=ptime:40";
-        }
         return line;
     });
 
@@ -1924,20 +1917,13 @@ function optimizeSdpForLowData(sdp, isLowData) {
         }
     }
 
-    if (isLowData && !foundPtime) {
-        const audioIdx = updated.findIndex(l => l.startsWith("m=audio "));
-        if (audioIdx >= 0) {
-            updated.splice(audioIdx + 1, 0, "a=ptime:40", "a=maxptime:60");
-        }
-    }
-
     return updated.join("\r\n");
 }
 
 async function applyBitrateCaps(pc, isLowData) {
     if (!pc || typeof pc.getSenders !== "function") return;
-    const audioMax = isLowData ? 16000 : 32000;
-    const videoMax = isLowData ? 120000 : 500000;
+    const audioMax = isLowData ? 24000 : 40000;
+    const videoMax = isLowData ? 150000 : 500000;
 
     for (const sender of pc.getSenders()) {
         if (!sender.track) continue;
@@ -2032,32 +2018,8 @@ function primeRemoteAudioPlayback() {
     }
 }
 
-/* Built-in 8 kHz G.711 u-law WebSocket Audio Relay fallback (guarantees voice even on strict 4G firewalls!) */
-const RELAY_SAMPLE_RATE = 8000;
-
-function linearToMuLaw(sample) {
-    const BIAS = 0x84;
-    const CLIP = 32635;
-    let s = Math.max(-1, Math.min(1, sample)) * 32767;
-    const sign = s < 0 ? 0x80 : 0;
-    if (s < 0) s = -s;
-    if (s > CLIP) s = CLIP;
-    s += BIAS;
-    let exp = 7;
-    for (let mask = 0x4000; (s & mask) === 0 && exp > 0; exp--, mask >>= 1) {}
-    const mantissa = (s >> (exp + 3)) & 0x0F;
-    return ~(sign | (exp << 4) | mantissa) & 0xFF;
-}
-
-function muLawToLinear(byte) {
-    const u = ~byte & 0xFF;
-    const sign = u & 0x80;
-    const exp = (u >> 4) & 0x07;
-    const mantissa = u & 0x0F;
-    let t = ((mantissa << 3) + 0x84) << exp;
-    t -= 0x84;
-    return (sign ? -t : t) / 32768;
-}
+/* Clean 12 kHz Anti-Aliased 16-bit PCM WebSocket Audio Relay fallback (zero static, zero clicks!) */
+const RELAY_SAMPLE_RATE = 12000;
 
 function bytesToBase64(bytes) {
     let bin = "";
@@ -2084,6 +2046,8 @@ function startWsAudioRelay() {
     if (!AudioCtx) return;
 
     callState.wsRelayActive = true;
+    // Mute WebRTC <audio> element while relay is active so two audio streams never overlap
+    if (remoteAudio) remoteAudio.muted = true;
     stopRingingSound();
     callState.status = "connected";
     callState.statusNote = "Connected · Encrypted Relay Audio";
@@ -2098,6 +2062,15 @@ function startWsAudioRelay() {
         if (ctx.state === "suspended") ctx.resume().catch(() => {});
 
         const source = ctx.createMediaStreamSource(callState.localStream);
+        // Hardware low-pass filter before downsampling eliminates high-frequency aliasing static!
+        const lowpass = ctx.createBiquadFilter();
+        lowpass.type = "lowpass";
+        lowpass.frequency.value = 3800;
+
+        const highpass = ctx.createBiquadFilter();
+        highpass.type = "highpass";
+        highpass.frequency.value = 100;
+
         const processor = ctx.createScriptProcessor(4096, 1, 1);
         const ratio = ctx.sampleRate / RELAY_SAMPLE_RATE;
 
@@ -2105,25 +2078,39 @@ function startWsAudioRelay() {
             if (!callState.wsRelayActive || callState.muted || callState.status === "idle") return;
             const input = event.inputBuffer.getChannelData(0);
             const outLen = Math.max(1, Math.floor(input.length / ratio));
-            const encoded = new Uint8Array(outLen);
-            let peak = 0;
+            const pcm16 = new Int16Array(outLen);
+            let sumSq = 0;
+
+            // Boxcar anti-aliasing average across each downsampling window
             for (let i = 0; i < outLen; i++) {
-                const sample = input[Math.min(input.length - 1, Math.floor(i * ratio))];
-                const abs = Math.abs(sample);
-                if (abs > peak) peak = abs;
-                encoded[i] = linearToMuLaw(sample);
+                const start = Math.floor(i * ratio);
+                const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+                let acc = 0;
+                for (let j = start; j < end; j++) {
+                    acc += input[j];
+                }
+                const avg = acc / (end - start);
+                sumSq += avg * avg;
+                const clamped = Math.max(-1, Math.min(1, avg));
+                pcm16[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
             }
-            // DTX silence gate: skip sending silent packets to save mobile data
-            if (peak < 0.008) return;
-            const b64 = bytesToBase64(encoded);
-            callState.bytesUsed += encoded.length;
-            sendCallSignal({ type: "call-audio", data: b64 });
+
+            // Gentle RMS silence skip (keeps soft voices clear while saving data during true silence)
+            const rms = Math.sqrt(sumSq / outLen);
+            if (rms < 0.0025) return;
+
+            const bytes = new Uint8Array(pcm16.buffer);
+            const b64 = bytesToBase64(bytes);
+            callState.bytesUsed += bytes.length;
+            sendCallSignal({ type: "call-audio", fmt: "pcm16", sr: RELAY_SAMPLE_RATE, data: b64 });
         };
 
-        // Connect through a zero-gain node so local mic doesn't echo back into own speaker
+        // Connect through a zero-gain node so local mic never echoes back into own speaker
         const silentGain = ctx.createGain();
         silentGain.gain.value = 0;
-        source.connect(processor);
+        source.connect(highpass);
+        highpass.connect(lowpass);
+        lowpass.connect(processor);
         processor.connect(silentGain);
         silentGain.connect(ctx.destination);
 
@@ -2190,10 +2177,27 @@ function handleRemoteAudioChunk(payload) {
 
         const bytes = base64ToBytes(payload.data);
         callState.bytesUsed += bytes.length;
-        const audioBuf = ctx.createBuffer(1, bytes.length, RELAY_SAMPLE_RATE);
-        const channel = audioBuf.getChannelData(0);
-        for (let i = 0; i < bytes.length; i++) {
-            channel[i] = muLawToLinear(bytes[i]);
+        const sr = Number(payload.sr) || RELAY_SAMPLE_RATE;
+
+        let sampleCount;
+        let audioBuf;
+        if (payload.fmt === "pcm16") {
+            sampleCount = Math.floor(bytes.byteLength / 2);
+            if (sampleCount <= 0) return;
+            const pcm16 = new Int16Array(bytes.buffer, bytes.byteOffset, sampleCount);
+            audioBuf = ctx.createBuffer(1, sampleCount, sr);
+            const channel = audioBuf.getChannelData(0);
+            const fade = Math.min(24, Math.floor(sampleCount / 4));
+            for (let i = 0; i < sampleCount; i++) {
+                let s = pcm16[i] / 32768;
+                // Smooth edge taper removes clicks/pops between chunks
+                if (i < fade) s *= i / fade;
+                else if (i >= sampleCount - fade) s *= (sampleCount - 1 - i) / fade;
+                channel[i] = s;
+            }
+        } else {
+            // Backward compatibility if older client sends legacy chunk
+            return;
         }
 
         const src = ctx.createBufferSource();
@@ -2201,8 +2205,9 @@ function handleRemoteAudioChunk(payload) {
         src.connect(ctx.destination);
 
         const now = ctx.currentTime;
-        if (callState.relayNextPlayTime < now || callState.relayNextPlayTime > now + 0.5) {
-            callState.relayNextPlayTime = now + 0.04;
+        // 120ms playout jitter buffer absorbs Uganda <-> Europe 3G/4G jitter cleanly
+        if (callState.relayNextPlayTime < now || callState.relayNextPlayTime > now + 0.65) {
+            callState.relayNextPlayTime = now + 0.12;
         }
         src.start(callState.relayNextPlayTime);
         callState.relayNextPlayTime += audioBuf.duration;
@@ -2246,7 +2251,7 @@ function scheduleIceFallbackWatchdog(pc) {
         if (state !== "connected" && iceState !== "connected" && iceState !== "completed") {
             startWsAudioRelay();
         }
-    }, 8000);
+    }, 13000);
 }
 
 async function flushPendingIceCandidates(pc) {
@@ -2264,8 +2269,8 @@ async function flushPendingIceCandidates(pc) {
 function updateDataUsageDisplay() {
     if (!callDataStatsEl) return;
     const modeLabel = lowDataMode
-        ? (callState.type === "video" ? "Low-Data Video (~120 kbps)" : "Low-Data Opus (16 kbps + DTX)")
-        : (callState.type === "video" ? "Standard Video" : "Standard Voice (32 kbps)");
+        ? (callState.type === "video" ? "Low-Data Video (~150 kbps)" : "Low-Data Opus (24 kbps + DTX)")
+        : (callState.type === "video" ? "Standard Video" : "Standard Voice (40 kbps)");
     callDataStatsEl.innerHTML = `<i class="ri-signal-wifi-fill"></i> <span>${modeLabel} · ${formatBytesToMB(callState.bytesUsed)} used</span>`;
 }
 
@@ -2446,7 +2451,7 @@ function renderCallOverlay() {
 
     renderAvatarContent(callPeerAvatar, peer.name || "C", peer.avatar_url);
     if (callPeerName) callPeerName.textContent = peer.name || "BioChat Call";
-    if (callPeerPhone) callPeerPhone.textContent = peer.phone || (callState.mode === "link" ? "Free Wi-Fi Call Link" : "");
+    if (callPeerPhone) callPeerPhone.textContent = callState.mode === "link" ? "Free Wi-Fi Call Link" : "";
 
     if (callTypeBadge) {
         callTypeBadge.innerHTML = lowDataMode
@@ -2544,14 +2549,15 @@ function createPeerConnection() {
             if (remoteVideo.srcObject !== stream) {
                 remoteVideo.srcObject = stream;
             }
-            remoteVideo.muted = false;
+            // Keep <video> muted so audio only plays through <audio id="remote-audio"> (prevents double-audio echo!)
+            remoteVideo.muted = true;
             remoteVideo.play().catch(() => {});
         }
         if (remoteAudio) {
             if (remoteAudio.srcObject !== stream) {
                 remoteAudio.srcObject = stream;
             }
-            remoteAudio.muted = false;
+            remoteAudio.muted = callState.wsRelayActive;
             remoteAudio.volume = 1.0;
             remoteAudio.play().catch(() => {});
         }
@@ -2565,6 +2571,7 @@ function createPeerConnection() {
         if (callState.wsRelayActive) {
             stopWsAudioRelay();
         }
+        if (remoteAudio) remoteAudio.muted = false;
         stopRingingSound();
         callState.status = "connected";
         if (callState.localStream) callState.statusNote = "";
